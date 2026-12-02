@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export interface GitIdentity {
@@ -193,6 +193,29 @@ export function cloneBranchSha(clonePath: string, name: string): string | undefi
     .split("\n")
     .map((line) => line.split("\t"))
     .find(([, refName]) => refName === ref)?.[0];
+}
+
+/**
+ * Writes the ref file itself, because any git command run in the Clone reads the config and hooks
+ * the agent could have planted. Every path component is checked not to be a symlink, and the file
+ * is replaced by a rename, so the write never lands outside the Clone's `.git`.
+ */
+export function putCloneBranchBack(clonePath: string, name: string, sha: string): void {
+  assertCloneGitDir(clonePath);
+  const parts = ["refs", "heads", ...name.split("/")];
+  const leaf = parts.pop()!;
+  let dir = path.join(clonePath, ".git");
+  for (const part of parts) {
+    dir = path.join(dir, part);
+    if (!existsSync(dir)) mkdirSync(dir);
+    if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a directory, so the Clone's branch was not put back.`);
+  }
+  const temp = path.join(dir, `.${leaf}.crisol-put-back`);
+  rmSync(temp, { force: true });
+  writeFileSync(temp, `${sha}\n`, { flag: "wx" });
+  renameSync(temp, path.join(dir, leaf));
+  const now = cloneBranchSha(clonePath, name);
+  if (now !== sha) throw new Error(`The Clone's ${name} reads ${now ?? "nothing"} after it was written as ${sha}.`);
 }
 
 /** Moves no ref, so the host gains only objects; the scans then read the branch from there. */

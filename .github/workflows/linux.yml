@@ -79,6 +79,7 @@ jobs:
             test/declaration-warning.test.ts
             test/dependencies.test.ts
             test/detach-status-logs.test.ts
+            test/extract-container.test.ts
             test/failure-paths.test.ts
             test/fan-out.test.ts
             test/fetch-back.test.ts

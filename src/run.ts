@@ -42,6 +42,7 @@ import {
   hasPrefixCollision,
   isReachableFromClonedRefs,
   isValidBranchName,
+  putCloneBranchBack,
   readIdentity,
   resolveBaseSha,
   scanCommitsForWarnings,
@@ -52,6 +53,7 @@ import type { GitIdentity } from "./git";
 import {
   crisolHome,
   runDir,
+  runCloneResetPath,
   runGatesPath,
   runHostGroupsPath,
   runInstallDirtPath,
@@ -1295,7 +1297,19 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     }
     const left = cloneTip();
     if (left === tipBefore) return;
-    // A container is gone with its Sandbox, and nothing of the host's runs git in the Clone.
+    try {
+      putCloneBranchBack(clonePath, branch, tipBefore);
+      writeFileSync(runCloneResetPath(id, home), "");
+      const warning =
+        `The extraction turn committed work (${tipBefore.slice(0, 7)}..${left?.slice(0, 7) ?? "nothing"}) and was stopped; ` +
+        `it ran no Gate, so ${branch} was put back to ${tipBefore.slice(0, 7)}, and the next round resets the Clone's files to it.`;
+      appendLog(logPath, warning);
+      warnings.push(warning);
+      options.onWarning?.(warning);
+      return;
+    } catch (error) {
+      appendLog(logPath, errorMessage(error));
+    }
     const warning =
       `The extraction turn left ${branch} at ${left?.slice(0, 7) ?? "nothing"} in the Run's Clone, and it could not ` +
       `be put back; ${branch} stays at ${tipBefore.slice(0, 7)} in your repo, and a Continuation refuses until the two match.`;
@@ -1539,9 +1553,14 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
 
       // Inside the Sandbox: a checkout runs the hooks, filters and fsmonitor the Clone's `.git` names.
       if (continued !== undefined) {
-        const checkout = await sandbox.exec(["git", "checkout", "--quiet", branch]);
+        const reset = existsSync(runCloneResetPath(id, home));
+        const checkout = await sandbox.exec(["git", "checkout", "--quiet", ...(reset ? ["--force"] : []), branch]);
         if (checkout.exitCode !== 0) {
           throw new Error(`\`git checkout ${branch}\` in the Sandbox failed: ${checkout.stderr.trim() || checkout.stdout.trim()}`);
+        }
+        if (reset) {
+          rmSync(runCloneResetPath(id, home), { force: true });
+          appendLog(logPath, `the Clone's index and working tree were reset to ${branch}, put back after an extraction turn`);
         }
       }
 
