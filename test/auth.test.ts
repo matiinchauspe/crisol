@@ -264,7 +264,8 @@ describe("buildKeychainGetArgs never carries a value — there is nothing to kee
 });
 
 /** Proof against the REAL `security` CLI, on a throwaway keychain created and destroyed here — never the real login Keychain. */
-describe("the real `security` CLI never shows the secret in its own argv (throwaway keychain)", () => {
+// `security` is macOS's own CLI; Linux has no Keychain to probe.
+describe.skipIf(process.platform !== "darwin")("the real `security` CLI never shows the secret in its own argv (throwaway keychain)", () => {
   test("a live `security -i` process's argv, snapshotted via ps WHILE it still holds the value in flight, never contains it — and the value still round-trips correctly", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "crisol-keychain-probe-"));
     const keychainPath = path.join(dir, "probe.keychain-db");

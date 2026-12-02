@@ -57,5 +57,52 @@ jobs:
           "$GITHUB_WORKSPACE/dist/crisol-linux-x64" run "say hello" --adapter fake --no-container --json | tee "$RUNNER_TEMP/result.json"
           test "$(jq -r .status "$RUNNER_TEMP/result.json")" = "verified"
 
-      - name: The suites that need no container
-        run: bun test test/no-container.test.ts test/platform.test.ts test/slots.test.ts
+      # Each suite below starts at least one Run on the container path, builds an image or drives
+      # Docker itself, none of which Crisol supports on Linux.
+      - name: Every suite except the ones that need a container runtime
+        run: |
+          set -euo pipefail
+          needs_container=(
+            test/adapter-pre-start.test.ts
+            test/agent-layer-bases.test.ts
+            test/base-ref.test.ts
+            test/ceiling.test.ts
+            test/cli-args.test.ts
+            test/clone-isolation.test.ts
+            test/clone-secret-isolation.test.ts
+            test/commits.test.ts
+            test/committed-branch.test.ts
+            test/containment.test.ts
+            test/continuation.test.ts
+            test/credentials.test.ts
+            test/crisol-config-at-base.test.ts
+            test/declaration-warning.test.ts
+            test/dependencies.test.ts
+            test/detach-status-logs.test.ts
+            test/failure-paths.test.ts
+            test/fan-out.test.ts
+            test/fetch-back.test.ts
+            test/gates-converge.test.ts
+            test/gc.test.ts
+            test/hostile-clone.test.ts
+            test/init.test.ts
+            test/network-levels.test.ts
+            test/network.test.ts
+            test/provider-failure-and-capacity.test.ts
+            test/recover.test.ts
+            test/run-id-collision.test.ts
+            test/run-ownership.test.ts
+            test/run.test.ts
+            test/services.test.ts
+            test/signal-handling.test.ts
+            test/slot-queue.test.ts
+            test/teardown.test.ts
+            test/tenaza-inside.test.ts
+            test/text-input.test.ts
+            test/two-layer-image.test.ts
+          )
+          suites=()
+          for suite in test/*.test.ts; do
+            [[ " ${needs_container[*]} " == *" $suite "* ]] || suites+=("$suite")
+          done
+          bun test "${suites[@]}"
