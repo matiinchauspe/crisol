@@ -67,7 +67,7 @@ describe("crisol run --no-container", () => {
     }
   });
 
-  test("the Clone has no origin, and Fetch-back still brings the branch home", async () => {
+  test("the Clone keeps origin's remote-tracking refs but no URL to the host repo, and Fetch-back still brings the branch home", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     try {
@@ -79,8 +79,12 @@ describe("crisol run --no-container", () => {
       const payload = JSON.parse(result.stdout);
       expect(payload).toMatchObject({ status: "verified", fetchBack: true });
       expect(commitSubjects(repo.path, payload.branch)).toContain("feat: record the walking-skeleton run");
-      const remotes = Bun.spawnSync(["git", "-C", runRepoPath(payload.run, home.path), "remote"], { stdout: "pipe" });
-      expect(remotes.stdout.toString("utf8").trim()).toBe("");
+      const clone = runRepoPath(payload.run, home.path);
+      const url = Bun.spawnSync(["git", "-C", clone, "config", "--get-all", "remote.origin.url"], { stdout: "pipe" });
+      expect(url.exitCode).not.toBe(0);
+      expect(readFileSync(path.join(clone, ".git", "config"), "utf8")).not.toContain(repo.path);
+      const tracking = Bun.spawnSync(["git", "-C", clone, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], { stdout: "pipe" });
+      expect(tracking.exitCode).toBe(0);
     } finally {
       home.cleanup();
       repo.cleanup();

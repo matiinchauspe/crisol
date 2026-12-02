@@ -72,7 +72,9 @@ review of the host path found the gaps, and this is what holds now:
 - **The Clone has no `origin`.** `cloneLocal` leaves `origin` set to `file://<host repo>`, which
   points every git command in the Clone at the host repo. A host-mode Run removes it before the
   Sandbox starts. Fetch-back reads the Clone by path and never used it. Removing it takes away
-  the pointer but not the access, since the host repo is still readable by path.
+  the pointer but not the access, since the host repo is still readable by path. Amended again
+  2026-12-02: only `remote.origin.url` is unset. Removing the remote deleted `refs/remotes/origin/*`,
+  which a Gate naming `origin/main` needs, as it has in a container.
 - **`HOME` stays the real one.** A throwaway `HOME` was rejected because a runner's toolchains
   live under it (`~/.cargo`, `~/.nvm`, `~/.bun`). A Gate that cannot find them would fail for the
   host's reasons, not the work's.

@@ -462,8 +462,9 @@ a Run stays on the host without the flag; the Run result records it as `noContai
 The agent runs as your user, with your real `HOME`, so it reads every file you can, your repo's own
 `.git/config` among them, and the environment of your other processes. Crisol only keeps its own
 environment trimmed: `PATH`, `HOME`, the locale, `CI` and the variables that point a toolchain at
-its home (ADR 0041 lists them), plus the secrets the Run declares. The Clone has no `origin`, and
-Fetch-back reads it by path. On a CI runner, protect the job's credentials in the job: check out
+its home (ADR 0041 lists them), plus the secrets the Run declares. The Clone's `origin` has no URL,
+so nothing in it points back at your repo, though its `origin/*` refs stay for a Gate that names
+them; Fetch-back reads the Clone by path. On a CI runner, protect the job's credentials in the job: check out
 with `persist-credentials: false`, and give the agent's step only the agent's token.
 
 It refuses `--network allowlist` and `--network learn`, a repo that declares Services, and an

@@ -43,10 +43,10 @@ import {
   isReachableFromClonedRefs,
   isValidBranchName,
   readIdentity,
-  removeOrigin,
   resolveBaseSha,
   scanCommitsForWarnings,
   tagExists,
+  unsetOriginUrl,
 } from "./git";
 import type { GitIdentity } from "./git";
 import {
@@ -1398,7 +1398,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         checkoutNewBranch(clonePath, branch, baseSha);
         // Through `origin` a host process reads the host repo's own `.git`, an Actions token in its
         // config among it. Fetch-back reads the Clone by path and never needs it.
-        if (noContainer) removeOrigin(clonePath);
+        if (noContainer) unsetOriginUrl(clonePath);
         appendLog(logPath, `clone ready at ${clonePath}, branch ${branch} cut from ${baseSha}`);
       }
       await letSignalsLand();

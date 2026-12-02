@@ -153,8 +153,9 @@ export function checkoutNewBranch(clonePath: string, name: string, baseSha: stri
 }
 
 /** Like `checkoutNewBranch`, only while the Clone's `.git` is still the one `cloneLocal` made. */
-export function removeOrigin(clonePath: string): void {
-  runOrThrow(["git", "-C", clonePath, "remote", "remove", "origin"]);
+/** The URL only: removing the remote would delete `refs/remotes/origin/*`, which a Gate may name. */
+export function unsetOriginUrl(clonePath: string): void {
+  runOrThrow(["git", "-C", clonePath, "config", "--unset-all", "remote.origin.url"]);
 }
 
 /** `undefined` when `repoPath` has no such branch, or is not a repo at all. */
