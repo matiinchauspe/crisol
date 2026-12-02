@@ -20,11 +20,13 @@ export interface SlotLock {
   tryLock(path: string, options?: { create?: boolean }): HeldLock | undefined;
 }
 
-// Darwin's <sys/fcntl.h> and <sys/errno.h>, checked against the SDK headers.
+// <sys/file.h>'s flock operations are the same on both OSes. EWOULDBLOCK differs: Darwin's
+// <sys/errno.h> (checked against the SDK headers) and Linux's <asm-generic/errno-base.h>.
 const LOCK_EX = 0x02;
 const LOCK_NB = 0x04;
 const EINTR = 4;
-const EWOULDBLOCK = 35;
+const ON_LINUX = process.platform === "linux";
+const EWOULDBLOCK = ON_LINUX ? 11 : 35;
 
 type Libc = {
   flock(fd: number, operation: number): number;
@@ -34,11 +36,23 @@ type Libc = {
 let libc: Libc | undefined;
 
 // Opened on first use, never at import: on another OS the platform message must win, and
-// libSystem only exists on macOS.
+// each libc exists on its own OS only.
 function loadLibc(): Libc {
   if (libc) return libc;
+  const flockSymbol = { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } as const;
+  if (ON_LINUX) {
+    const { symbols } = dlopen("libc.so.6", {
+      flock: flockSymbol,
+      __errno_location: { args: [], returns: FFIType.ptr },
+    });
+    libc = {
+      flock: (fd, operation) => symbols.flock(fd, operation),
+      errno: () => read.i32(symbols.__errno_location()!, 0),
+    };
+    return libc;
+  }
   const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    flock: flockSymbol,
     __error: { args: [], returns: FFIType.ptr },
   });
   libc = {
