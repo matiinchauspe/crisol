@@ -159,7 +159,7 @@ crisol --version
 | `--max-iterations <n>` | `5` | Overrides how many Gate-fail-then-resume attempts this Run gets before `not-converged`. Must be a positive integer. |
 | `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive number; a fraction such as `0.5` is thirty seconds. |
 | `--network <allowlist\|learn\|open>` | `allowlist` | `learn` lets the Run reach any host and records which; `open` drops the wall. See [Network](#network). |
-| `--no-container` | off; on `--continue`, the Run's own | Runs the agent and the Gates as processes of this host, with no container and no wall; required on Linux. Not with `--network allowlist` or `learn`. See [No container](#no-container). |
+| `--no-container` | off; on `--continue`, the Run's own | Runs the agent and the Gates as processes of this host, with no container and no wall; required on Linux. Refused on a `--continue` of a Run that began in a container. Not with `--network allowlist` or `learn`. See [No container](#no-container). |
 | `--adapter <fake\|claude-code>` | `claude-code`; on `--continue`, the Run's own recorded Adapter | Which Adapter runs the Task. `claude-code` runs Claude Code (`crisol auth` first — see [Credentials](#credentials)); `fake` is the suite's own scripted stand-in, which does no work. See [Continue a Run](#continue-a-run) for how a Continuation matches it. |
 | `--model <id>` | the agent CLI's own default | The model the agent works with, passed to the Adapter on every turn (for `claude-code`, as `claude --model <id>`) and kept as `model` in the Run result. On `--continue`, the Run's recorded model unless this names another. |
 | `--json` | off | Print the Run result as JSON instead of the block a person reads — one JSON line per Run when there are several Tasks. |
@@ -457,7 +457,9 @@ processes of this host, in the Run's Clone, and `network` reads `"open"`
 ([ADR 0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md)). It is how Crisol
 runs on Linux, and on a CI runner, which needs no Docker. Use it only on a host you throw away:
 nothing but the Clone stands between the agent and the rest of the machine. A `--continue` of such
-a Run stays on the host without the flag; the Run result records it as `noContainer: true`.
+a Run stays on the host without the flag; the Run result records it as `noContainer: true`. A Run
+is continued in the mode it began in, so `--no-container` on a Run that began in a container is
+refused before anything starts.
 
 The agent runs as your user, with your real `HOME`, so it reads every file you can, your repo's own
 `.git/config` among them, and the environment of your other processes. Crisol only keeps its own

@@ -689,7 +689,8 @@ async function main(argv: string[]): Promise<number> {
     maxIterations: args.maxIterations,
     ceilingMs: args.timeoutMinutes !== undefined ? Math.max(1, Math.round(args.timeoutMinutes * 60 * 1000)) : undefined,
     network: args.network,
-    noContainer: args.noContainer,
+    // Absent without the flag, so a Continuation inherits its Run's mode rather than requesting a container.
+    noContainer: args.noContainer ? true : undefined,
     adapter: adapterName !== undefined ? createAdapter(adapterName) : undefined,
     model: args.model,
     adapterByName: createAdapter,

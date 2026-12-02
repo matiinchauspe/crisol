@@ -813,6 +813,12 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const repoSecretNames = readRepoSecretNames(hostRepoPath, baseSha);
   assertDeclaredSecretsPresent(repoSecretNames);
 
+  if (continued !== undefined && options.noContainer !== undefined && options.noContainer !== continued.noContainer) {
+    throw new Error(
+      `Branch "${continued.branch}" began ${continued.noContainer ? "on the host (--no-container)" : "in a container"}, and a Run ` +
+        `is continued in the mode it began in, so it cannot be continued ${continued.noContainer ? "in a container" : "with --no-container"}.`,
+    );
+  }
   const noContainer = options.noContainer === true || continued?.noContainer === true;
   if (noContainer && options.network !== undefined && options.network !== "open") {
     throw new Error(`This Run has no container and so no network wall; --network ${options.network} cannot be enforced.`);
