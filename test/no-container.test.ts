@@ -1,0 +1,181 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Adapter } from "../src/adapter";
+import { startHostSandbox } from "../src/host-sandbox";
+import { run } from "../src/run";
+import { createTempHome } from "./support/crisolHome";
+import { commitFiles, createFixtureRepo } from "./support/fixtureRepo";
+import { commitSubjects, onlyRunId, readLog } from "./support/runState";
+import { runCli } from "./support/cli";
+import { wrapTools } from "./support/wrappedTools";
+
+const DOCKER_SUBCOMMANDS = ["info", "run", "ps", "rm", "build", "image", "network", "exec"] as const;
+
+describe("crisol run --no-container", () => {
+  test("ends verified without touching docker, and reports the open network it actually has", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    const tools = wrapTools(DOCKER_SUBCOMMANDS.map((subcommand) => ({ tool: "docker", subcommand, mode: { kind: "fail-always" } })));
+    try {
+      const result = await runCli(["run", "say hello", "--adapter", "fake", "--no-container", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+        env: { PATH: `${tools.binDir}:${process.env.PATH}` },
+      });
+
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      const payload = JSON.parse(result.stdout);
+      expect(payload).toMatchObject({ status: "verified", iterations: 1, network: "open", fetchBack: true });
+      expect(payload.gates).toEqual([expect.objectContaining({ cmd: "true", ok: true })]);
+      expect(commitSubjects(repo.path, payload.branch)).toContain("feat: record the walking-skeleton run");
+      for (const subcommand of DOCKER_SUBCOMMANDS) expect(tools.hits("docker", subcommand)).toEqual([]);
+      expect(readLog(onlyRunId(home.path), home.path)).toContain("host sandbox started");
+    } finally {
+      tools.cleanup();
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("a red Gate that never turns green ends not-converged at the ceiling, as in a container", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const result = await runCli(
+        ["run", "say hello", "--adapter", "fake", "--no-container", "--gate", "false", "--max-iterations", "1", "--json"],
+        { cwd: repo.path, home: home.path },
+      );
+
+      expect(JSON.parse(result.stdout)).toMatchObject({ status: "not-converged", reason: "ceiling", network: "open" });
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("installs the Clone's dependencies with the package manager's own cache", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      commitFiles(repo.path, { "package.json": JSON.stringify({ name: "fixture", private: true }), "bun.lock": "" }, "chore: add a lockfile");
+      const result = await runCli(["run", "say hello", "--adapter", "fake", "--no-container", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(readLog(onlyRunId(home.path), home.path)).toContain("dependencies installed with bun");
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("refuses a wall it cannot build, before any Run exists", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const result = await runCli(["run", "x", "--adapter", "fake", "--no-container", "--network", "allowlist"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("--no-container has no network wall");
+      expect(existsSync(path.join(home.path, "runs"))).toBe(false);
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("refuses a repo that declares Services, which are containers", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      commitFiles(repo.path, { ".crisol/services.yml": "services:\n  db:\n    image: postgres:16-alpine\n" }, "chore: declare Services");
+      const result = await runCli(["run", "x", "--adapter", "fake", "--no-container", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("cannot run with --no-container");
+      expect(existsSync(path.join(home.path, "runs"))).toBe(false);
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("refuses an Adapter that needs a session store inside the Sandbox", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    const adapter: Adapter = {
+      name: "needs-store",
+      sessionStore: "/home/agent/.claude/projects",
+      declarePreStart: () => ({ envNames: [], mounts: [] }),
+      launch: async () => {},
+      reportCompletion: async () => true,
+      resumeWithFeedback: async () => {},
+    };
+    try {
+      await expect(run({ cwd: repo.path, home: home.path, task: "x", adapter, noContainer: true })).rejects.toThrow(
+        "needs a session store inside the Sandbox",
+      );
+      expect(existsSync(path.join(home.path, "runs"))).toBe(false);
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+});
+
+describe("the host Sandbox", () => {
+  test("runs in its directory with only the environment it was given, and passes stdin", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "crisol-host-sandbox-"));
+    process.env.CRISOL_TEST_AMBIENT_TOKEN = "ambient";
+    process.env.CRISOL_TEST_DECLARED_SECRET = "declared";
+    try {
+      const sandbox = startHostSandbox({
+        cwd: dir,
+        env: { PLAIN: "plain" },
+        secretEnvNames: ["CRISOL_TEST_DECLARED_SECRET"],
+        secretEnv: {},
+      });
+
+      const env = await sandbox.exec(["bash", "-c", "pwd -P; echo ${PLAIN-unset} ${CRISOL_TEST_AMBIENT_TOKEN-unset} ${CRISOL_TEST_DECLARED_SECRET-unset}; cat"], "from stdin");
+
+      expect(env.exitCode).toBe(0);
+      expect(env.stdout).toBe(`${Bun.spawnSync(["pwd", "-P"], { cwd: dir }).stdout.toString("utf8").trim()}\nplain unset declared\nfrom stdin`);
+    } finally {
+      delete process.env.CRISOL_TEST_AMBIENT_TOKEN;
+      delete process.env.CRISOL_TEST_DECLARED_SECRET;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing binary is a failed exec, never a throw", async () => {
+    const sandbox = startHostSandbox({ cwd: tmpdir(), env: {} });
+    const result = await sandbox.exec(["crisol-no-such-binary"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).not.toBe("");
+  });
+
+  test("stop kills a command still running, with what it spawned, and refuses later ones", async () => {
+    const sandbox = startHostSandbox({ cwd: tmpdir(), env: {} });
+    const started = Date.now();
+    const pending = sandbox.exec(["bash", "-c", "sleep 30 & wait"]);
+    await Bun.sleep(300);
+
+    expect(await sandbox.stop()).toEqual({ ok: true, stderr: "" });
+    const finished = await pending;
+
+    expect(finished.exitCode).not.toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect((await sandbox.exec(["true"])).exitCode).toBe(-1);
+  });
+});

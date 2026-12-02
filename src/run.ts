@@ -18,11 +18,13 @@ import {
   startSandbox,
 } from "./docker";
 import type { MountSpec, Sandbox } from "./docker";
+import { startHostSandbox } from "./host-sandbox";
 import { addTrackedSize, runDirSizeBytes } from "./gc";
 import { checkCommitted, formatGateFeedback, resolveGates, runGates, snapshotInstallDirt } from "./gates";
 import type { Gate, InstallDirt } from "./gates";
 import { createInternalNetwork, ensureProxyImage, removeNetworkByRunId, startNetworkWall } from "./network";
 import type { Blocked, NetworkMode, NetworkWall, WallPolicy } from "./network";
+import { assertContainerPlatform } from "./platform";
 import { readProjectDockerfile, resolveProjectLayer } from "./project-layer";
 import { readRepoServices, startServices } from "./services";
 import type { ServiceRuntime, ServiceSpec } from "./services";
@@ -197,6 +199,11 @@ export interface RunOptions extends TaskInput {
   maxIterations?: number;
   ceilingMs?: number;
   network?: NetworkMode;
+  /**
+   * Runs the agent and the Gates as processes of this host, with no container and so no network
+   * wall: the Run result reports `network: "open"`, whatever `network` says.
+   */
+  noContainer?: boolean;
   /** Defaults to the login Keychain, which a test must never touch. */
   secretStore?: SecretStore;
   /** Called once if every Slot is taken and the Run starts waiting for one. */
@@ -494,7 +501,12 @@ function letSignalsLand(): Promise<void> {
  * Removes the Sandbox, retrying by label when its handle fails or never came back. Never
  * throws; returns a warning when the container is still there.
  */
-async function tearDown(sandbox: Sandbox | undefined, id: string, logPath: string): Promise<string | undefined> {
+async function tearDown(
+  sandbox: Sandbox | undefined,
+  id: string,
+  logPath: string,
+  container: boolean,
+): Promise<string | undefined> {
   if (sandbox) {
     const stopped = await sandbox.stop();
     if (stopped.ok) {
@@ -503,6 +515,8 @@ async function tearDown(sandbox: Sandbox | undefined, id: string, logPath: strin
     }
     appendLog(logPath, `sandbox ${sandbox.containerId} FAILED to stop: ${stopped.stderr}; retrying by label`);
   }
+  // Nothing is labelled without a container, and the sweep would ask a Docker this host may not have.
+  if (!container) return undefined;
   const removed = await removeRunSandboxes(id);
   if (removed.ok) {
     if (removed.removed > 0) appendLog(logPath, `sandbox removed by label crisol.run=${id}`);
@@ -533,10 +547,11 @@ interface PreparedRun {
   preStart: PreStartDeclaration;
   adapterSecretValues: Record<string, string>;
   secretEnvNames: string[];
-  image: string;
+  image: string | undefined;
   proxyImage: string | undefined;
   allowlist: AllowlistEntry[];
   services: ServiceSpec[];
+  noContainer: boolean;
   continued?: ContinuedRun;
 }
 
@@ -674,6 +689,23 @@ function assertAdapterContinues(adapter: Adapter, continued: ContinuedRun): void
   assertContinuableAdapterNamed(adapter);
 }
 
+/**
+ * A host Sandbox is the host's own filesystem, so an Adapter that needs a directory of the Run's
+ * mounted over a path inside the Sandbox has nowhere to put it. Refused before any Clone exists.
+ */
+function assertHostCanRun(adapter: Adapter, preStart: PreStartDeclaration): void {
+  const needs = [
+    preStart.mounts.length > 0 && "mounts",
+    adapter.sessionStore !== undefined && "a session store",
+    preStart.eventSink !== undefined && "an event sink",
+  ].filter((need): need is string => typeof need === "string");
+  if (needs.length === 0) return;
+  throw new Error(
+    `The ${adapter.name ?? "given"} Adapter needs ${needs.join(" and ")} inside the Sandbox, which --no-container ` +
+      "cannot give it; only an Adapter that declares none, such as the fake Adapter, runs without a container.",
+  );
+}
+
 /** Called before any Sandbox starts, so every Adapter refusal here costs no Docker work. */
 function resolveAdapter(
   requested: Adapter | undefined,
@@ -759,15 +791,25 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
 
   // Only a wall enforces the levels, so only an allowlist Run reads them: a bad line in one fails
   // that Run now, and never breaks the learn or open escape hatches.
-  const allowlist = (options.network ?? "allowlist") === "allowlist" ? allowlistByLevel(home, readRepoLevelAtCommit(hostRepoPath, baseSha)) : [];
+  const allowlist = networkOf(options) === "allowlist" ? allowlistByLevel(home, readRepoLevelAtCommit(hostRepoPath, baseSha)) : [];
 
   // Validated before any side effect, like every other `.crisol/` declaration: a bad compose key
   // fails the Run here, before a Clone or a branch exists.
   const services = readRepoServices(hostRepoPath, baseSha);
+  const noContainer = options.noContainer === true;
+  if (noContainer && services.length > 0) {
+    throw new Error(
+      `This repo declares Services (${services.map((service) => service.name).join(", ")}), which run as containers; ` +
+        "it cannot run with --no-container.",
+    );
+  }
 
   const projectLayer = resolveProjectLayer(readProjectDockerfile(hostRepoPath, baseSha));
 
-  assertDockerReachable();
+  if (!noContainer) {
+    assertContainerPlatform();
+    assertDockerReachable();
+  }
 
   const adapter = resolveAdapter(options.adapter, continued, options.adapterByName, options.onAdapterInherited);
   let prompt = savedPrompt ?? "";
@@ -777,6 +819,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     prompt = buildPrompt(preamble, resolved);
   }
   const preStart = adapter.declarePreStart(projectLayer.tag);
+  if (noContainer) assertHostCanRun(adapter, preStart);
   const secretStore = options.secretStore ?? new KeychainSecretStore();
   const adapterSecretValues = resolveAdapterSecretValues(secretStore, preStart.envNames);
   const secretEnvNames = Array.from(new Set([...preStart.envNames, ...repoSecretNames]));
@@ -790,10 +833,9 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const ensureProxyImageFn = options.ensureProxyImage ?? ensureProxyImage;
   // An offline first Run must fail here, never after leaving a Clone and a branch behind —
   // the Allowlist proxy's image is resolved pre-flight for the same reason the Sandbox's is.
-  const [image, proxyImage] = await Promise.all([
-    ensureImage(),
-    options.network === "open" ? undefined : ensureProxyImageFn(),
-  ]);
+  const [image, proxyImage] = noContainer
+    ? [undefined, undefined]
+    : await Promise.all([ensureImage(), options.network === "open" ? undefined : ensureProxyImageFn()]);
 
   return {
     home,
@@ -817,14 +859,20 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     proxyImage,
     allowlist,
     services,
+    noContainer,
     continued,
   };
+}
+
+/** A host Sandbox has no wall, so the Run reports the open network it actually has. */
+function networkOf(options: RunOptions): NetworkMode {
+  return options.noContainer ? "open" : (options.network ?? "allowlist");
 }
 
 function roundRecord(prepared: PreparedRun, options: RunOptions): RoundRecord {
   return {
     base: `${prepared.baseRef}@${prepared.baseSha}`,
-    network: options.network ?? "allowlist",
+    network: networkOf(options),
     ...(prepared.adapter.name !== undefined ? { adapter: prepared.adapter.name } : {}),
     roundStart: prepared.continued?.roundStart ?? null,
   };
@@ -985,7 +1033,7 @@ export async function reserveDetachedRun(options: RunOptions): Promise<DetachedR
     lock: reservation.lock,
     discard: () => discardReservation(reservation, prepared.home),
     end: (error) =>
-      endUnstartedRun(reservation, prepared.home, base, options.network ?? "allowlist", undefined, error, prepared.adapter.name),
+      endUnstartedRun(reservation, prepared.home, base, networkOf(options), undefined, error, prepared.adapter.name),
   };
 }
 
@@ -1002,7 +1050,7 @@ function interruptedBeforeReserving(): Error {
  */
 export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): Promise<RunResult> {
   const home = options.home ?? crisolHome();
-  const networkMode = options.network ?? "allowlist";
+  const networkMode = networkOf(options);
   let reservation: Reservation;
   let prepared: PreparedRun;
   let base: string;
@@ -1066,6 +1114,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     proxyImage,
     allowlist,
     services,
+    noContainer,
     continued,
   } = prepared;
 
@@ -1270,7 +1319,12 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         appendLog(logPath, `network wall up (${networkMode}): ${wall.networkName}`);
         if (networkMode === "allowlist") appendLog(logPath, `allowlist: ${formatAllowlistLevels(allowlist)}`);
       } else {
-        appendLog(logPath, "network open: no wall, the Sandbox is on Docker's default network");
+        appendLog(
+          logPath,
+          noContainer
+            ? "network open: no container, so no wall; the agent and the Gates run on this host's network"
+            : "network open: no wall, the Sandbox is on Docker's default network",
+        );
       }
       await letSignalsLand();
       throwIfStopped(clock);
@@ -1305,34 +1359,41 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         sessionMounts.push({ hostPath: runTenazaSinkPath(id, home), containerPath: preStart.eventSink.containerPath, mode: "rw" });
       }
 
-      sandbox = await startSandbox({
-        image,
-        mountPath: clonePath,
-        env: {
-          GIT_AUTHOR_NAME: identity.name,
-          GIT_AUTHOR_EMAIL: identity.email,
-          GIT_COMMITTER_NAME: identity.name,
-          GIT_COMMITTER_EMAIL: identity.email,
-          ...wall?.proxyEnv,
-        },
-        secretEnvNames,
-        secretEnv: adapterSecretValues,
-        mounts: [...preStart.mounts, ...sessionMounts],
-        volumeMounts:
-          packageManager !== undefined
-            ? [{ volume: PACKAGE_CACHE_VOLUME, containerPath: PACKAGE_CACHE_MOUNT }]
-            : [],
-        network: wall?.networkName,
-        servicesNetwork,
-        id,
-        cpus,
-        memory,
-      });
+      const sandboxEnv = {
+        GIT_AUTHOR_NAME: identity.name,
+        GIT_AUTHOR_EMAIL: identity.email,
+        GIT_COMMITTER_NAME: identity.name,
+        GIT_COMMITTER_EMAIL: identity.email,
+        ...wall?.proxyEnv,
+      };
+      if (noContainer) {
+        sandbox = startHostSandbox({ cwd: clonePath, env: sandboxEnv, secretEnvNames, secretEnv: adapterSecretValues });
+      } else {
+        sandbox = await startSandbox({
+          image: image!,
+          mountPath: clonePath,
+          env: sandboxEnv,
+          secretEnvNames,
+          secretEnv: adapterSecretValues,
+          mounts: [...preStart.mounts, ...sessionMounts],
+          volumeMounts:
+            packageManager !== undefined
+              ? [{ volume: PACKAGE_CACHE_VOLUME, containerPath: PACKAGE_CACHE_MOUNT }]
+              : [],
+          network: wall?.networkName,
+          servicesNetwork,
+          id,
+          cpus,
+          memory,
+        });
+      }
       appendLog(
         logPath,
-        `sandbox ${sandbox.containerId} started from ${image}, mounts=${sandbox.mounts.join(",")}`,
+        noContainer
+          ? `host sandbox started in ${clonePath}`
+          : `sandbox ${sandbox.containerId} started from ${image}, mounts=${sandbox.mounts.join(",")}`,
       );
-      appendLog(logPath, `sandbox capacity: cpus=${cpus}, memory=${memory}`);
+      if (!noContainer) appendLog(logPath, `sandbox capacity: cpus=${cpus}, memory=${memory}`);
       eventRelay = preStart.eventSink?.start(
         { sinkDir: runTenazaSinkPath(id, home), recordPath: runTenazaRecordPath(id, home), repoPath: clonePath },
         ({ session, reason }) =>
@@ -1381,7 +1442,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         appendLog(logPath, `${error.message} after ${iterations} finished iteration(s); removing the Sandbox`);
         // Removing the container is what ends the exec still in flight, and an agent still running
         // in it would otherwise commit past the scan below.
-        teardownWarning = await tearDown(sandbox, id, logPath);
+        teardownWarning = await tearDown(sandbox, id, logPath, !noContainer);
         sandboxRemoved = true;
       }
 
@@ -1416,7 +1477,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       }
     }
 
-    if (!sandboxRemoved) teardownWarning = await tearDown(sandbox, id, logPath);
+    if (!sandboxRemoved) teardownWarning = await tearDown(sandbox, id, logPath, !noContainer);
     eventRelay?.stop();
     if (teardownWarning !== undefined) {
       warnings.push(teardownWarning);

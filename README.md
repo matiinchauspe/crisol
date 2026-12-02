@@ -85,7 +85,7 @@ flowchart LR
 
 | | |
 |---|---|
-| **OS** | macOS, Apple silicon or Intel (Linux is planned) |
+| **OS** | macOS, Apple silicon or Intel. Linux runs only with `--no-container`, below |
 | **Containers** | A running Docker engine: OrbStack, Docker Desktop, or Colima |
 | **Agent** | Claude Code (`claude`) on your host; the Sandbox installs the same version |
 | **Repo** | Any git repo with at least one commit |
@@ -430,6 +430,18 @@ result is printed; `reached` is in it.
 
 `--network open` stands up no wall at all: the Sandbox sits on Docker's default network and
 `network` reads `"open"`.
+
+### No container
+
+`crisol run --no-container` starts no container and no wall: the agent and the Gates run as
+processes of this host, in the Run's Clone, and `network` reads `"open"`
+([ADR 0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md)). It is how Crisol
+runs on Linux, and on a CI runner, which needs no Docker. Use it only on a host you throw away:
+nothing but the Clone stands between the agent and the rest of the machine.
+
+It refuses `--network allowlist` and `--network learn`, a repo that declares Services, and an
+Adapter that needs a mount, a session store or an event sink inside the Sandbox, which today is
+every Adapter but `fake`.
 
 > [!WARNING]
 > `--network learn` (through its proxy) and `--network open` filter nothing, on any port. The agent can reach the Docker
@@ -809,6 +821,7 @@ Crisol uses a small, strict vocabulary: **Run**, **Task**, **Sandbox**, **Clone*
 - [0038](docs/adr/0038-the-ceiling-and-a-signal-reach-every-step-before-the-first-turn.md): the wall clock starts once the Run holds its Slot, so the same budget bounds the Services' start, their health wait and the dependency install, which gets no limit of its own; the install races the interruption and the clock, the health wait checks both on every poll, and Service starts check between containers, never abandoning a `docker run` mid-create (amends 0030)
 - [0039](docs/adr/0039-fetch-back-moves-the-branch-only-from-where-the-round-began.md): Fetch-back fetches the Clone's objects, then moves the host branch with `git update-ref` against the sha the round began from, recorded in the Run lock as `roundStart` for `recover`, so an amended or rebased branch comes back and a host branch moved meanwhile is refused; a fast-forward is always taken, and a checked-out branch is still refused (amends 0020 and 0023)
 - [0040](docs/adr/0040-a-run-reads-crisol-from-its-base-commit.md): every `.crisol/` declaration a Run reads (Gates, `env` secrets, the repo Allowlist level, `services.yml`, the Project-layer Dockerfile, repo `--prompt` templates) is read as its `baseSha` commits it, so a Run cut from another branch gets that branch's declarations and an uncommitted host edit changes nothing; a one-shot template must now be a user-level file (amends 0016); a branch that changes `.crisol/config.toml`, `Dockerfile` or `services.yml` carries a warning, since a Run cut from it reads them (amended 2026-11-24, twice: the warning's scan runs from the Run's own `baseSha` to the branch tip on every path that fetches the branch back, and a removed file gets its own wording)
+- [0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md): `--no-container` makes the host the Sandbox (processes in the Clone, a trimmed environment, teardown by process group) and reports `network: "open"`; it refuses a wall level, Services and any Adapter that needs a mount, session store or event sink, and is required on Linux, where the container path is unsupported
 
 ## Development
 
@@ -818,9 +831,13 @@ bun test               # the suite; needs a running Docker engine
 bun check              # typecheck
 bun run build          # dist/crisol for this Mac
 bun run build:release  # dist/crisol-darwin-arm64 and dist/crisol-darwin-x64
+bun run build:linux    # dist/crisol-linux-x64
 ```
 
 To run from source instead of a binary: `bun /path/to/crisol/src/cli.ts run …`.
+
+On Linux only the suites that need no container run, such as `test/no-container.test.ts`; the rest
+drive a Docker engine that Crisol does not support there.
 
 The tests drive real `git` and real Docker against throwaway repos and a throwaway `CRISOL_HOME`.
 The suite names `--adapter fake`, the scripted stand-in, on every Run it starts through the CLI
@@ -830,7 +847,8 @@ The suite names `--adapter fake`, the scripted stand-in, on every Run it starts 
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`: it checks the tag against
 `package.json`'s `version`, compiles both macOS binaries and publishes them with a
-`checksums.txt` as a GitHub Release. It does not run `bun test`, since hosted runners have no
+`checksums.txt` as a GitHub Release. The `linux` job then adds `crisol-linux-x64`, with its own
+`checksums-linux.txt` so the formula's file is untouched, after running `--version` on it. It does not run `bun test`, since hosted runners have no
 Docker engine, so run the suite on the commit before tagging it. It builds with the Bun version
 in `.bun-version` and smoke-tests both binaries, the x64 one under Rosetta. This repo is its own
 Homebrew tap ([ADR 0036](docs/adr/0036-crisol-is-its-own-homebrew-tap.md)): once the release is

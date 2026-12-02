@@ -29,7 +29,7 @@ import { CLAUDE_TOKEN_SECRET_NAME } from "./secret-store";
 
 const USAGE =
   'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... ' +
-  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>]";
+  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--adapter <fake|claude-code>]";
 
 const ALLOW_USAGE = "Usage: crisol allow <host> [--repo]";
 
@@ -79,7 +79,9 @@ interface ParsedRunArgs {
   gates: string[];
   maxIterations?: number;
   timeoutMinutes?: number;
-  network: NetworkMode;
+  /** Absent unless given, so `--no-container` can tell an explicit wall from the default. */
+  network?: NetworkMode;
+  noContainer: boolean;
   adapterName?: AdapterName;
 }
 
@@ -131,7 +133,8 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
   const gates: string[] = [];
   let maxIterations: number | undefined;
   let timeoutMinutes: number | undefined;
-  let network: NetworkMode = "allowlist";
+  let network: NetworkMode | undefined;
+  let noContainer = false;
   let adapterName: AdapterName | undefined;
 
   for (let i = 0; i < argv.length; i++) {
@@ -172,6 +175,8 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     } else if (arg === "--network") {
       network = readNetworkFlagValue(argv, i + 1);
       i++;
+    } else if (arg === "--no-container") {
+      noContainer = true;
     } else if (arg === "--adapter") {
       adapterName = readAdapterFlagValue(argv, i + 1);
       i++;
@@ -201,6 +206,11 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       );
     }
   }
+  if (noContainer && network !== undefined && network !== "open") {
+    throw new Error(
+      `--no-container has no network wall, so --network ${network} cannot be enforced; omit --network or pass open.\n${USAGE}`,
+    );
+  }
   if (tasks.length > 1 && name !== undefined) {
     throw new Error(`--name names one branch; it cannot be used with ${tasks.length} Tasks.\n${USAGE}`);
   }
@@ -227,6 +237,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     maxIterations,
     timeoutMinutes,
     network,
+    noContainer,
     adapterName,
   };
 }
@@ -639,6 +650,7 @@ async function main(argv: string[]): Promise<number> {
     maxIterations: args.maxIterations,
     ceilingMs: args.timeoutMinutes !== undefined ? args.timeoutMinutes * 60 * 1000 : undefined,
     network: args.network,
+    noContainer: args.noContainer,
     adapter: adapterName !== undefined ? createAdapter(adapterName) : undefined,
     adapterByName: createAdapter,
   };

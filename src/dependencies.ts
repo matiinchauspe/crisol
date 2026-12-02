@@ -56,6 +56,11 @@ export function buildInstallArgs(manager: PackageManager): string[] {
   }
 }
 
+/** No shared cache volume without a container, so each manager keeps its own default cache. */
+export function buildHostInstallArgs(manager: PackageManager): string[] {
+  return manager === "npm" ? ["npm", "ci"] : [manager, "install"];
+}
+
 function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
@@ -68,6 +73,13 @@ function shellQuote(arg: string): string {
  * whatever user this Sandbox itself runs as — verified live against both.
  */
 export async function installDependencies(sandbox: Sandbox, manager: PackageManager): Promise<void> {
+  if (sandbox.host) {
+    const install = await sandbox.exec(buildHostInstallArgs(manager));
+    if (install.exitCode !== 0) {
+      throw new Error(`"${manager} install" failed: ${(install.stderr || install.stdout).trim()}`);
+    }
+    return;
+  }
   const prep = await execAsRoot(sandbox.containerId, [
     "sh",
     "-c",
