@@ -178,4 +178,34 @@ describe("the host Sandbox", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
     expect((await sandbox.exec(["true"])).exitCode).toBe(-1);
   });
+
+  test("a command that leaves a child holding its stdout returns when it exits, and stop kills that child", async () => {
+    const sandbox = startHostSandbox({ cwd: tmpdir(), env: {} });
+    const started = Date.now();
+
+    const result = await sandbox.exec(["bash", "-c", "sleep 300 & echo $!"]);
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.exitCode).toBe(0);
+    const child = Number(result.stdout.trim());
+    expect(isAlive(child)).toBe(true);
+
+    await sandbox.stop();
+    await waitUntil(() => !isAlive(child));
+    expect(isAlive(child)).toBe(false);
+  });
 });
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntil(condition: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const start = Date.now();
+  while (!condition() && Date.now() - start < timeoutMs) await Bun.sleep(50);
+}

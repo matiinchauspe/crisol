@@ -7,6 +7,9 @@ import type { ExecResult, Sandbox, StopResult } from "./docker";
  */
 const PASSED_HOST_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ"];
 
+/** How long output may still arrive after a command exits; a child it left holding the pipe never closes it. */
+const DRAIN_AFTER_EXIT_MS = 200;
+
 export interface StartHostSandboxOptions {
   cwd: string;
   /** Visible in `ps`, so never a secret. */
@@ -28,6 +31,35 @@ function hostEnv(options: StartHostSandboxOptions): Record<string, string> {
   return env;
 }
 
+async function readUntilExit(stream: ReadableStream<Uint8Array>, exited: Promise<number>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let ended = false;
+  const drained = (async () => {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        ended = true;
+        return;
+      }
+      chunks.push(value);
+    }
+  })();
+  await exited;
+  await Promise.race([drained, Bun.sleep(DRAIN_AFTER_EXIT_MS)]);
+  if (!ended) await reader.cancel().catch(() => {});
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The Sandbox of a Run with no container: each command is a process of this host in the Clone,
  * as the user that started Crisol, on the host's network. Isolation is only the Clone itself,
@@ -35,7 +67,9 @@ function hostEnv(options: StartHostSandboxOptions): Record<string, string> {
  */
 export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
   const env = hostEnv(options);
-  const running = new Set<Bun.Subprocess>();
+  // Kept past the command's own exit, as a container keeps what `docker exec` left running until
+  // it is removed: only `stop` ends a command's children.
+  const groups = new Map<number, Bun.Subprocess>();
   let stopped = false;
 
   return {
@@ -59,31 +93,32 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
       } catch (error) {
         return { exitCode: -1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
       }
-      running.add(proc);
+      groups.set(proc.pid, proc);
       try {
         const [stdout, stderr, exitCode] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
+          readUntilExit(proc.stdout, proc.exited),
+          readUntilExit(proc.stderr, proc.exited),
           proc.exited,
         ]);
         return { exitCode, stdout, stderr };
       } finally {
-        running.delete(proc);
+        // An empty group's id can be reused by an unrelated process, which `stop` must never signal.
+        if (!groupAlive(proc.pid)) groups.delete(proc.pid);
       }
     },
     async stop(): Promise<StopResult> {
       stopped = true;
-      // The group, so what a command spawned goes with it. A process that starts its own session
-      // escapes this; only a container would hold it.
-      for (const proc of running) {
+      // A process that starts its own session escapes its group; only a container would hold it.
+      for (const [pgid, proc] of groups) {
         try {
-          process.kill(-proc.pid, "SIGKILL");
+          process.kill(-pgid, "SIGKILL");
         } catch {
           try {
             proc.kill("SIGKILL");
           } catch {}
         }
       }
+      groups.clear();
       return { ok: true, stderr: "" };
     },
   };
