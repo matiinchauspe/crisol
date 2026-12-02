@@ -65,7 +65,16 @@ function createAdapter(name: string): Adapter {
   if (name === "fake") {
     // The stand-in declares no secret of its own, so a test at the CLI seam names the ones it needs.
     const secretNames = (process.env.CRISOL_FAKE_SECRETS ?? "").split(",").filter((secret) => secret !== "");
-    return new FakeAdapter(DEFAULT_SCRIPT, undefined, undefined, { launch: STAND_IN_MESSAGE, continue: STAND_IN_MESSAGE }, {}, secretNames);
+    // Likewise a provider that fails mid-turn, which no shell step the stand-in runs can raise.
+    const continueFailure = process.env.CRISOL_FAKE_CONTINUE_FAILURE;
+    return new FakeAdapter(
+      DEFAULT_SCRIPT,
+      undefined,
+      undefined,
+      { launch: STAND_IN_MESSAGE, continue: STAND_IN_MESSAGE },
+      continueFailure ? { continueFailure: { category: continueFailure } } : {},
+      secretNames,
+    );
   }
   throw new Error(`Run recorded an unknown Adapter "${name}"; pass --adapter explicitly to continue it.`);
 }

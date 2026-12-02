@@ -2,15 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ProviderFailureError } from "../src/adapter";
-import type { AdapterContext } from "../src/adapter";
-import { DEFAULT_SCRIPT, FakeAdapter } from "../src/adapters/fake";
+import { FakeAdapter } from "../src/adapters/fake";
 import { runRepoPath } from "../src/paths";
 import { run } from "../src/run";
-import type { RunFailure, RunResult } from "../src/run";
 import { runCli } from "./support/cli";
 import { createTempHome } from "./support/crisolHome";
 import { createFixtureRepo } from "./support/fixtureRepo";
+import { hangingGit } from "./support/hangingGit";
+import { startCli, waitFor } from "./support/liveCli";
 import { cloneSha, commitSubjects, readLog, readResult, refSha } from "./support/runState";
 
 const HOST_RUN = ["--adapter", "fake", "--no-container", "--json"];
@@ -141,7 +140,15 @@ describe("crisol run --continue --extract", () => {
       expect(after.reason).toStartWith("error:");
       expect(refSha(repo.path, "extract-fails")).toBe(tipBefore);
       expect(cloneSha(after.run, home.path, "extract-fails")).toBe(tipBefore);
-      expect(readResult(after.run, home.path)?.status).toBe("not-converged");
+      expect(readResult(after.run, home.path)).toMatchObject({ status: "verified", iterations: 1 });
+      expect(readResult(after.run, home.path)?.reason).toBeUndefined();
+
+      const retried = await runCli(["run", "reply with the verdict", "--continue", "extract-fails", "--extract", ...HOST_RUN], {
+        cwd: repo.path,
+        home: home.path,
+      });
+      expect(retried.exitCode).toBe(0);
+      expect(JSON.parse(retried.stdout)).toMatchObject({ status: "verified", iterations: 1 });
     } finally {
       rmSync(bin, { recursive: true, force: true });
       home.cleanup();
@@ -152,21 +159,52 @@ describe("crisol run --continue --extract", () => {
   test("a turn that commits and then hits the ceiling leaves the branch where it was and fails", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
+    const git = hangingGit();
     try {
-      const { tipBefore } = await firstRun(repo.path, home.path, "extract-ceiling");
+      const { run: id, tipBefore } = await firstRun(repo.path, home.path, "extract-ceiling");
 
-      const failure = await extractionFailure({
+      const extracted = await runCli(
+        ["run", "reply", "--continue", "extract-ceiling", "--extract", "--timeout", "0.05", ...HOST_RUN],
+        { cwd: repo.path, home: home.path, env: git.env },
+      );
+
+      expect(extracted.exitCode).not.toBe(0);
+      const after = JSON.parse(extracted.stdout);
+      expect(after).toMatchObject({ status: "not-converged", reason: "ceiling" });
+      expect(after.warnings.join("\n")).toContain("committed work");
+      expect(refSha(repo.path, "extract-ceiling")).toBe(tipBefore);
+      expect(cloneSha(id, home.path, "extract-ceiling")).toBe(tipBefore);
+      expect(readResult(id, home.path)?.status).toBe("verified");
+    } finally {
+      git.cleanup();
+      home.cleanup();
+      repo.cleanup();
+    }
+  }, 90_000);
+
+  test("a turn that commits and then is interrupted leaves the branch where it was and fails", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    const git = hangingGit();
+    try {
+      const { run: id, tipBefore } = await firstRun(repo.path, home.path, "extract-sigint");
+
+      const cli = startCli(["run", "reply", "--continue", "extract-sigint", "--extract", ...HOST_RUN], {
         cwd: repo.path,
         home: home.path,
-        adapter: new FakeAdapter(DEFAULT_SCRIPT, undefined, undefined, {}, { continueScript: [...DEFAULT_SCRIPT, "sleep 300"] }),
-        branch: "extract-ceiling",
-        ceilingMs: 3_000,
+        env: git.env,
       });
+      await waitFor(() => git.pid() !== undefined);
+      process.kill(-cli.proc.pid, "SIGINT");
+      const extracted = await cli.finished();
 
-      expect(failure).toMatchObject({ status: "not-converged", reason: "ceiling" });
-      expect(refSha(repo.path, "extract-ceiling")).toBe(tipBefore);
-      expect(cloneSha(failure.run, home.path, "extract-ceiling")).toBe(tipBefore);
+      expect(extracted.exitCode).not.toBe(0);
+      expect(JSON.parse(extracted.stdout)).toMatchObject({ status: "not-converged", reason: "interrupted: SIGINT" });
+      expect(refSha(repo.path, "extract-sigint")).toBe(tipBefore);
+      expect(cloneSha(id, home.path, "extract-sigint")).toBe(tipBefore);
+      expect(readResult(id, home.path)?.status).toBe("verified");
     } finally {
+      git.cleanup();
       home.cleanup();
       repo.cleanup();
     }
@@ -176,23 +214,69 @@ describe("crisol run --continue --extract", () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     try {
-      const { tipBefore } = await firstRun(repo.path, home.path, "extract-provider");
+      const { run: id, tipBefore } = await firstRun(repo.path, home.path, "extract-provider");
 
-      const failure = await extractionFailure({
+      const extracted = await runCli(["run", "reply", "--continue", "extract-provider", "--extract", ...HOST_RUN], {
         cwd: repo.path,
         home: home.path,
-        adapter: new CommitThenRateLimit(),
-        branch: "extract-provider",
+        env: { CRISOL_FAKE_CONTINUE_FAILURE: "rate-limit" },
       });
 
-      expect(failure).toMatchObject({ status: "not-converged", reason: "provider: rate-limit" });
+      expect(extracted.exitCode).not.toBe(0);
+      expect(JSON.parse(extracted.stdout)).toMatchObject({ status: "not-converged", reason: "provider: rate-limit" });
       expect(refSha(repo.path, "extract-provider")).toBe(tipBefore);
-      expect(cloneSha(failure.run, home.path, "extract-provider")).toBe(tipBefore);
+      expect(cloneSha(id, home.path, "extract-provider")).toBe(tipBefore);
+      expect(readResult(id, home.path)?.status).toBe("verified");
     } finally {
       home.cleanup();
       repo.cleanup();
     }
   }, 90_000);
+
+  test("--model on an extraction turn reaches that turn and leaves the Run's own model", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const first = await runCli(["run", "say hello", ...HOST_RUN, "--name", "extract-model", "--gate", "true", "--model", "run-model"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+      const id = JSON.parse(first.stdout).run;
+
+      const extracted = await runCli(
+        ["run", "reply", "--continue", "extract-model", "--extract", "--model", "turn-model", ...HOST_RUN],
+        { cwd: repo.path, home: home.path },
+      );
+      expect(extracted.exitCode).toBe(0);
+      expect(JSON.parse(extracted.stdout).model).toBe("turn-model");
+      expect(readResult(id, home.path)?.model).toBe("run-model");
+
+      const continued = await runCli(["run", "say more", "--continue", "extract-model", ...HOST_RUN], { cwd: repo.path, home: home.path });
+      expect(continued.exitCode).toBe(0);
+      expect(JSON.parse(continued.stdout).model).toBe("run-model");
+      expect(fileAt(repo.path, "extract-model", "MODEL_SEEN.txt")).toBe("run-model");
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  }, 90_000);
+
+  test("a Continuation that asks for a container on a Run that began on the host is refused before it starts", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const { run: id } = await firstRun(repo.path, home.path, "on-host");
+      const before = readResult(id, home.path);
+
+      await expect(
+        run({ task: "say more", cwd: repo.path, home: home.path, adapter: new FakeAdapter(), continue: "on-host", noContainer: false }),
+      ).rejects.toThrow(/began on the host \(--no-container\)/);
+      expect(readResult(id, home.path)).toEqual(before);
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  }, 60_000);
 
   test("refuses the turn, and Fetch-back, when the branch's tip cannot be read before it", async () => {
     const home = createTempHome();
@@ -220,44 +304,12 @@ describe("crisol run --continue --extract", () => {
   }, 90_000);
 });
 
-class CommitThenRateLimit extends FakeAdapter {
-  override async continueSession(ctx: AdapterContext, sessionId: string, request: string): Promise<string | void> {
-    await super.continueSession(ctx, sessionId, request);
-    throw new ProviderFailureError("rate-limit");
-  }
-}
-
 async function firstRun(cwd: string, home: string, name: string): Promise<{ run: string; tipBefore: string }> {
   const first = await run({ task: "say hello", cwd, home, name, adapter: new FakeAdapter(), gates: ["true"], noContainer: true });
   expect(first.status).toBe("verified");
   return { run: first.run, tipBefore: refSha(cwd, name)! };
 }
 
-/** The run must reject, as the CLI's non-zero exit does, with the result it wrote attached. */
-async function extractionFailure(options: {
-  cwd: string;
-  home: string;
-  adapter: FakeAdapter;
-  branch: string;
-  ceilingMs?: number;
-}): Promise<RunResult> {
-  let failure: unknown;
-  try {
-    await run({
-      task: "reply",
-      cwd: options.cwd,
-      home: options.home,
-      adapter: options.adapter,
-      continue: options.branch,
-      extract: true,
-      noContainer: true,
-      ...(options.ceilingMs !== undefined ? { ceilingMs: options.ceilingMs } : {}),
-    });
-  } catch (error) {
-    failure = error;
-  }
-  const result = (failure as RunFailure | undefined)?.result;
-  expect(result).toBeDefined();
-  expect(readResult(result!.run, options.home)).toMatchObject({ status: result!.status, reason: result!.reason });
-  return result!;
+function fileAt(repoPath: string, ref: string, file: string): string {
+  return Bun.spawnSync(["git", "-C", repoPath, "show", `${ref}:${file}`], { stdout: "pipe" }).stdout.toString("utf8");
 }

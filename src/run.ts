@@ -1757,10 +1757,13 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       ...(finalMessage !== undefined ? { finalMessage } : {}),
     };
 
+    // An extraction turn's outcome reaches only its caller: the record keeps the verdict of the last
+    // round a Gate judged, which a later Continuation reads back as its own starting point.
+    const record = extracting ? withJudgedVerdict(result, continued.result) : result;
     // Written on every exit, before the Run lock frees: recover and gc read it as the Run's last word.
     try {
-      writeFileSync(runResultPath(id, home), JSON.stringify(result, null, 2));
-      appendLog(logPath, `result written: ${JSON.stringify(result)}`);
+      writeFileSync(runResultPath(id, home), JSON.stringify(record, null, 2));
+      appendLog(logPath, `result written: ${JSON.stringify(record)}`);
     } catch (error) {
       resultError = error;
       appendLog(logPath, `result.json could not be written: ${errorMessage(error)}`);
@@ -1793,6 +1796,18 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     lock.release();
     slot.release();
   }
+}
+
+function withJudgedVerdict(turn: RunResult, judged: RunResult): RunResult {
+  const { reason: _reason, model: _model, ...rest } = turn;
+  return {
+    ...rest,
+    status: judged.status,
+    ...(judged.reason !== undefined ? { reason: judged.reason } : {}),
+    ...(judged.model !== undefined ? { model: judged.model } : {}),
+    iterations: judged.iterations,
+    gates: judged.gates,
+  };
 }
 
 /**

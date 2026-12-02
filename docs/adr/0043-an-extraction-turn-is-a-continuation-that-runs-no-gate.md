@@ -59,3 +59,41 @@ moves":
   Run stopped the same way, and the exit code is not 0, the ceiling and a provider failure
   included. `gates` and `iterations` keep the Run's own. Only a turn that returns keeps the
   verdict, as before.
+
+### Amended again 2026-12-02: the Run's record, `crisol recover`, and which mode each rule covers
+
+A second review found that the amendment above held the branch inside `run()` but not the Run's
+record, nor `crisol recover`, and that its wording drifted from the code. This replaces "A turn that
+ends short reports how" and corrects "The branch never moves":
+
+- **The record keeps the judged verdict, on every exit.** `result.json` keeps the `status`,
+  `reason`, `gates`, `iterations` and `model` of the last round a Gate judged; `finishedAt`,
+  `finalMessage` and the warnings are the turn's. A turn that ends short reports how only to its
+  caller: `--json` prints `not-converged` with its `reason`, and the exit code is not 0. Otherwise
+  a failed turn's `not-converged` became the verdict a later successful `--extract` read back and
+  reported with exit 0, and a `--model` given for the turn became the model every later
+  `--continue` inherited.
+- **How the branch is put back.** In the Sandbox, Crisol runs
+  `git checkout --force -B <branch> <tip>`, not `git reset --hard`. When the turn has been stopped
+  by the ceiling or a signal and its Sandbox is gone, the two modes differ. With `--no-container`,
+  a fresh host Sandbox runs that same checkout. In a container nothing of the host's may run git in
+  the Clone, since the agent could have planted config or hooks there, so Crisol writes
+  `refs/heads/<branch>` itself, refusing any path component that is not a real directory, and
+  leaves a marker in the Run's dir. The next round runs `git checkout --force <branch>` inside its
+  own Sandbox before anything else, so the Clone's files match the branch again.
+- **`crisol recover` discards an extraction.** The Run lock records `extract: true` for the turn.
+  A Run killed during one gets nothing fetched back. Recover ends the agent first, removing its
+  container or, with `--no-container`, killing the process groups the host Sandbox recorded in
+  `host-groups.json`. It then writes the Clone's branch back to the lock's `roundStart`, leaves
+  the same marker, and rewrites `result.json` with the same verdict, a fresh `finishedAt` and a
+  warning.
+- **Which modes each rule covers.** Every rule here holds in both modes. The put-back from the
+  host differs only as described above. Killing recorded process groups applies only to
+  `--no-container`. A group whose processes all exited between the Run's death and recover could
+  have its id reused, so only a group still alive is signalled.
+
+A Continuation never changes mode. `--no-container` on a Run that began in a container is refused in
+pre-flight, and so is a request for a container on a Run that began on the host, as ADR 0044
+already states: "a Run is continued in the mode it began in". Recover now copies `noContainer` from
+the lock record, so a first round killed on the host is settled as a host-mode Run, and a later
+`--continue` stays on the host.

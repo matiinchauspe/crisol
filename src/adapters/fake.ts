@@ -132,6 +132,8 @@ export interface FakeSession {
   store?: string;
   /** Run by a Continuation's first turn. */
   continueScript?: readonly string[];
+  /** Thrown once a Continuation's script has run, as a provider that fails mid-turn would. */
+  continueFailure?: ProviderFailure;
 }
 
 export class FakeAdapter implements Adapter {
@@ -180,6 +182,8 @@ export class FakeAdapter implements Adapter {
     this.session = sessionId;
     await this.runScript(ctx, this.fakeSession.continueScript ?? DEFAULT_SCRIPT);
     if (ctx.model !== undefined) await this.runScript(ctx, recordModelScript(ctx.model));
+    const failure = this.fakeSession.continueFailure;
+    if (failure !== undefined) throw new ProviderFailureError(failure.category, failure.message);
     return this.messages.continue;
   }
 
