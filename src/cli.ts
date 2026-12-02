@@ -109,6 +109,17 @@ function readIntFlagValue(argv: string[], index: number, flag: string): number {
   return value;
 }
 
+const POSITIVE_DECIMAL = /^(\d+(\.\d*)?|\.\d+)$/;
+
+function readPositiveNumberFlagValue(argv: string[], index: number, flag: string): number {
+  const raw = readFlagValue(argv, index, flag);
+  const value = POSITIVE_DECIMAL.test(raw) ? Number(raw) : 0;
+  if (!(value > 0)) {
+    throw new Error(`${flag} must be a positive number, got "${raw}".\n${USAGE}`);
+  }
+  return value;
+}
+
 function readAdapterFlagValue(argv: string[], index: number): AdapterName {
   const raw = readFlagValue(argv, index, "--adapter");
   if (!(ADAPTER_NAMES as readonly string[]).includes(raw)) {
@@ -180,7 +191,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       maxIterations = readIntFlagValue(argv, i + 1, "--max-iterations");
       i++;
     } else if (arg === "--timeout") {
-      timeoutMinutes = readIntFlagValue(argv, i + 1, "--timeout");
+      timeoutMinutes = readPositiveNumberFlagValue(argv, i + 1, "--timeout");
       i++;
     } else if (arg === "--network") {
       network = readNetworkFlagValue(argv, i + 1);
@@ -676,7 +687,7 @@ async function main(argv: string[]): Promise<number> {
     extract: args.extract,
     gates: args.gates,
     maxIterations: args.maxIterations,
-    ceilingMs: args.timeoutMinutes !== undefined ? args.timeoutMinutes * 60 * 1000 : undefined,
+    ceilingMs: args.timeoutMinutes !== undefined ? Math.max(1, Math.round(args.timeoutMinutes * 60 * 1000)) : undefined,
     network: args.network,
     noContainer: args.noContainer,
     adapter: adapterName !== undefined ? createAdapter(adapterName) : undefined,
