@@ -132,8 +132,8 @@ _Avoid_: Credential (too broad — git identity and the Claude token are both "c
 only the token is a Secret by this definition), Token (one specific Secret, not every Secret)
 
 **SecretStore**:
-Crisol's own store for a Secret's value, outside any Run (v1: the macOS Keychain, behind one
-Crisol-owned entry). `crisol auth` is its only writer; `run.ts` reads it for an Adapter-declared
-Secret.
-_Avoid_: Vault, keychain (lowercase "keychain" names the v1 mechanism; SecretStore is the
+Where Crisol reads a Secret's value from, outside any Run: on macOS the Keychain entry `crisol auth`
+wrote, then the host's own environment; elsewhere the environment alone (ADR 0042). `crisol auth` is
+the only writer; `run.ts` reads it for an Adapter-declared Secret.
+_Avoid_: Vault, keychain (lowercase "keychain" names one mechanism; SecretStore is the
 interface above it — see docs/adr/0007)

@@ -67,7 +67,7 @@ import {
 } from "./paths";
 import { readResult, runsNamingBranch } from "./runs";
 import type { BranchClaim } from "./runs";
-import { KeychainSecretStore } from "./secret-store";
+import { defaultSecretStore } from "./secret-store";
 import type { SecretStore } from "./secret-store";
 import { acquireSlot, adoptLock, tryLockRun } from "./slots";
 import type { HeldLock, Slot } from "./slots";
@@ -204,7 +204,7 @@ export interface RunOptions extends TaskInput {
    * wall: the Run result reports `network: "open"`, whatever `network` says.
    */
   noContainer?: boolean;
-  /** Defaults to the login Keychain, which a test must never touch. */
+  /** Defaults to the login Keychain then the host environment, which a test must never touch. */
   secretStore?: SecretStore;
   /** Called once if every Slot is taken and the Run starts waiting for one. */
   onSlotWait?: (maxParallel: number) => void;
@@ -399,8 +399,8 @@ function resolveAdapterSecretValues(
   }
   if (missing.length > 0) {
     throw new Error(
-      `Secret${missing.length > 1 ? "s" : ""} not found in Crisol's Keychain entry: ` +
-        `${missing.join(", ")}. Run \`crisol auth\` first.`,
+      `Secret${missing.length > 1 ? "s" : ""} not found in the host environment or Crisol's Keychain entry: ` +
+        `${missing.join(", ")}. Export ${missing.length > 1 ? "them" : "it"}, or on macOS run \`crisol auth\` first.`,
     );
   }
   return values;
@@ -820,7 +820,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   }
   const preStart = adapter.declarePreStart(projectLayer.tag);
   if (noContainer) assertHostCanRun(adapter, preStart);
-  const secretStore = options.secretStore ?? new KeychainSecretStore();
+  const secretStore = options.secretStore ?? defaultSecretStore();
   const adapterSecretValues = resolveAdapterSecretValues(secretStore, preStart.envNames);
   const secretEnvNames = Array.from(new Set([...preStart.envNames, ...repoSecretNames]));
 

@@ -458,8 +458,10 @@ it with `crisol allow` or finds it with `--network learn`
 ### Credentials
 
 The Claude Code Adapter, the default, declares exactly one secret,
-`CLAUDE_CODE_OAUTH_TOKEN`, resolved from `crisol auth`'s Keychain entry below — run that first, or
-the Run fails before anything happens, naming it. A repo that needs another secret declares it by
+`CLAUDE_CODE_OAUTH_TOKEN`, resolved from `crisol auth`'s Keychain entry below — run that first — or,
+with no entry (and always off macOS, such as on a CI runner), from your shell's environment. With
+neither, the Run fails before anything happens, naming it
+([ADR 0042](docs/adr/0042-the-agent-token-resolves-from-the-keychain-then-the-environment.md)). A repo that needs another secret declares it by
 NAME, never by value, in the same `.crisol/config.toml`:
 
 ```toml
