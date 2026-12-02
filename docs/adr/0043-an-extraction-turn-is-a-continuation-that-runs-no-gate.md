@@ -39,3 +39,23 @@ re-runs the Gates and spends iterations, which is wrong for a question about wor
   skipping them is the named opt-in.
 - **Reading the earlier `finalMessage` from `result.json`.** That is the answer to the Task, not a
   reply to a new question, so the agent has to be asked.
+
+### Amended 2026-12-02: the branch stays put on every exit, and a failed turn says so
+
+The reset above ran only when the turn returned normally. A turn that failed, hit the ceiling, was
+interrupted or met a provider failure skipped it, and Fetch-back then moved the branch while the
+kept verdict still read `verified`. Two rules replace "The verdict stands" and "The branch never
+moves":
+
+- **The branch never moves, on any exit.** Crisol reads the Clone's `refs/heads/<branch>`, not
+  `HEAD`, from the host before the turn. If it cannot read it, the turn does not run. Every exit
+  puts that ref back. A turn that returns or throws is put back in its Sandbox. One stopped by the
+  ceiling or a signal is put back once teardown has ended it, through a fresh host Sandbox, since
+  in a container nothing of the host's runs git in the Clone. An extraction turn never runs
+  Fetch-back, and its result records `fetchBack: true`, so `crisol recover` never brings back
+  what it left. A Clone that could not be put back keeps a warning, and the next Continuation
+  refuses it, because its branch no longer matches the host's.
+- **A turn that ends short reports how.** `status` is `not-converged`, with the `reason` of a
+  Run stopped the same way, and the exit code is not 0, the ceiling and a provider failure
+  included. `gates` and `iterations` keep the Run's own. Only a turn that returns keeps the
+  verdict, as before.

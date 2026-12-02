@@ -11,7 +11,8 @@ _Avoid_: Job, execution, invocation
 **Continuation**:
 A Run taken up again after its Run result, on its own Clone and agent session, with a new request
 as its input. It rewrites the Run result and never creates another branch.
-With `--extract` it is an **extraction turn**: no Gate runs, and the Run result keeps its verdict.
+With `--extract` it is an **extraction turn**: no Gate runs, the branch never moves, and the Run
+result keeps its verdict unless the turn ends short, when it reports how.
 _Avoid_: Resume (what an Adapter does between iterations), Retry, Rerun (those start from scratch)
 
 **Task**:

@@ -1207,6 +1207,8 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   let finalMessage: string | undefined;
   /** Where this round's commits start: a Continuation's earlier rounds were scanned when they ran. */
   let scanFrom = baseSha;
+  /** The extraction turn's branch tip before it ran, and so where every exit puts the branch back. */
+  let extractTip: string | undefined;
   const keepTurn = (message: string | void): void => {
     finalMessage = typeof message === "string" ? message : undefined;
     const session = adapter.sessionId?.();
@@ -1229,16 +1231,47 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     Promise.race([step, interruption.rejected, clock.reached]);
 
   // No Gate ever judged what an extraction turn commits, and the branch tip is what a caller treats as verified.
-  const discardExtractionCommits = async (box: Sandbox, tipBefore: string): Promise<void> => {
-    const tip = (await box.exec(["git", "rev-parse", "HEAD"])).stdout.trim();
-    if (tipBefore === "" || tip === tipBefore) return;
-    const reset = await box.exec(["git", "reset", "--hard", "--quiet", tipBefore]);
+  // The ref, not HEAD: an agent that checked out another branch still moved this one if it committed to it.
+  const putBackExtraction = async (box: Sandbox, tipBefore: string): Promise<void> => {
+    const tip = (await box.exec(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).stdout.trim();
+    if (tip === tipBefore) return;
+    const reset = await box.exec(["git", "checkout", "--quiet", "--force", "-B", branch, tipBefore]);
     if (reset.exitCode !== 0) {
       throw new Error(`The extraction turn moved the branch and it could not be put back: ${reset.stderr.trim() || reset.stdout.trim()}`);
     }
     const warning =
       `The extraction turn committed work (${tipBefore.slice(0, 7)}..${tip.slice(0, 7)}); it ran no Gate, so ` +
       `the commits were discarded and ${branch} stays at ${tipBefore.slice(0, 7)}.`;
+    appendLog(logPath, warning);
+    warnings.push(warning);
+    options.onWarning?.(warning);
+  };
+
+  // After teardown, so no agent process is left to commit again behind it.
+  const settleExtractionClone = async (tipBefore: string): Promise<void> => {
+    const cloneTip = (): string | undefined => {
+      try {
+        return cloneBranchSha(clonePath, branch);
+      } catch {
+        return undefined;
+      }
+    };
+    if (cloneTip() !== tipBefore && noContainer) {
+      const box = startHostSandbox({ cwd: clonePath, env: {} });
+      try {
+        await putBackExtraction(box, tipBefore);
+      } catch (error) {
+        appendLog(logPath, errorMessage(error));
+      } finally {
+        await box.stop();
+      }
+    }
+    const left = cloneTip();
+    if (left === tipBefore) return;
+    // A container is gone with its Sandbox, and nothing of the host's runs git in the Clone.
+    const warning =
+      `The extraction turn left ${branch} at ${left?.slice(0, 7) ?? "nothing"} in the Run's Clone, and it could not ` +
+      `be put back; ${branch} stays at ${tipBefore.slice(0, 7)} in your repo, and a Continuation refuses until the two match.`;
     appendLog(logPath, warning);
     warnings.push(warning);
     options.onWarning?.(warning);
@@ -1253,14 +1286,23 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   };
 
   const converge = async (ctx: AdapterContext, clock: WallClock): Promise<void> => {
-    const tipBefore = extracting ? (await ctx.sandbox.exec(["git", "rev-parse", "HEAD"])).stdout.trim() : "";
+    if (extracting) {
+      // Read as a remote, from the host, before the agent has had a chance to touch the Clone's refs.
+      extractTip = cloneBranchSha(clonePath, branch);
+      if (extractTip === undefined) {
+        throw new Error(
+          `refs/heads/${branch} cannot be read in the Run's Clone, so the extraction turn did not run: ` +
+            "nothing could put the branch back after it, and nothing is fetched back.",
+        );
+      }
+    }
     await runTurn(
       continued !== undefined ? adapter.continueSession!(ctx, continued.sessionId, prompt) : adapter.launch(ctx),
       clock,
     );
     iterations = 1;
     if (extracting) {
-      await discardExtractionCommits(ctx.sandbox, tipBefore);
+      await putBackExtraction(ctx.sandbox, extractTip!);
       return;
     }
 
@@ -1500,12 +1542,15 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         sandboxRemoved = true;
       }
 
-      // Best-effort: a failed scan must not turn a converged Run into a failed one.
-      try {
-        const range = `${scanFrom}..${fetchCloneObjects(hostRepoPath, clonePath, branch)}`;
-        warnings.push(...scanCommitsForWarnings(hostRepoPath, range, identity));
-      } catch (error) {
-        appendLog(logPath, `commit scan failed: ${errorMessage(error)}`);
+      // Best-effort: a failed scan must not turn a converged Run into a failed one. An extraction
+      // turn's commits are discarded, so there is nothing of it to scan.
+      if (!extracting) {
+        try {
+          const range = `${scanFrom}..${fetchCloneObjects(hostRepoPath, clonePath, branch)}`;
+          warnings.push(...scanCommitsForWarnings(hostRepoPath, range, identity));
+        } catch (error) {
+          appendLog(logPath, `commit scan failed: ${errorMessage(error)}`);
+        }
       }
     } catch (error) {
       if (error instanceof CeilingReached) {
@@ -1518,6 +1563,16 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         appendLog(logPath, `primary error: ${errorMessage(error)}`);
       }
       if (error instanceof ProviderFailureError) options.onProviderFailure?.(`provider: ${error.category}`);
+    }
+
+    // A turn that threw has ended, so its Sandbox can still put the branch back. One interrupted or
+    // stopped at the ceiling may still be running, and is put back only once teardown ended it.
+    if (extractTip !== undefined && sandbox !== undefined && !sandboxRemoved && primaryError !== undefined && interruption.by === undefined) {
+      try {
+        await putBackExtraction(sandbox, extractTip);
+      } catch (error) {
+        appendLog(logPath, errorMessage(error));
+      }
     }
 
     // Read before the proxy container is removed — there is no log left to read after.
@@ -1533,6 +1588,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
 
     if (!sandboxRemoved) teardownWarning = await tearDown(sandbox, id, logPath, !noContainer);
     eventRelay?.stop();
+    if (extractTip !== undefined) await settleExtractionClone(extractTip);
     if (teardownWarning !== undefined) {
       warnings.push(teardownWarning);
       options.onWarning?.(teardownWarning);
@@ -1581,15 +1637,22 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       }
     }
 
-    try {
-      fetchBack(hostRepoPath, clonePath, branch, continued?.roundStart ?? null, (signal) =>
-        appendLog(logPath, `fetch-back killed by ${signal}; retrying`),
-      );
+    if (extracting) {
+      // A Continuation starts only with the host's branch level with the Clone's, so the branch is
+      // already home, and `crisol recover` must not bring back what the turn left in the Clone.
       fetchedBack = true;
-      appendLog(logPath, `fetch-back complete: ${branch} now in ${hostRepoPath}`);
-    } catch (error) {
-      fetchBackError = error;
-      appendLog(logPath, `fetch-back failed: ${errorMessage(error)}`);
+      appendLog(logPath, `fetch-back skipped: an extraction turn never moves ${branch}`);
+    } else {
+      try {
+        fetchBack(hostRepoPath, clonePath, branch, continued?.roundStart ?? null, (signal) =>
+          appendLog(logPath, `fetch-back killed by ${signal}; retrying`),
+        );
+        fetchedBack = true;
+        appendLog(logPath, `fetch-back complete: ${branch} now in ${hostRepoPath}`);
+      } catch (error) {
+        fetchBackError = error;
+        appendLog(logPath, `fetch-back failed: ${errorMessage(error)}`);
+      }
     }
     // Here and not beside the commit scan: an error, an interrupt or a provider failure skips that
     // scan, yet Fetch-back still lands the branch on the host.
@@ -1613,8 +1676,12 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         reason = `error: ${errorMessage(primaryError)}`;
       }
     }
-    // A failed extraction turn doesn't fail the Run: the failure reaches the caller as the error.
-    const verdict = extracting ? continued.result : { status, reason, iterations, gates: gateResults };
+    // An extraction turn that ended short reports how: the verdict it would otherwise keep can read `verified`.
+    const verdict = !extracting
+      ? { status, reason, iterations, gates: gateResults }
+      : status === "not-converged"
+        ? { status, reason, iterations: continued.result.iterations, gates: continued.result.gates }
+        : continued.result;
     const result: RunResult = {
       run: id,
       branch,
@@ -1647,12 +1714,17 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       addTrackedSize(home, runDirSizeBytes(id, home) - talliedBytes);
     } catch {}
 
-    // A provider failure resolves rather than rejects, as long as nothing else also went wrong.
-    if (primaryError instanceof ProviderFailureError && fetchBackError === undefined && resultError === undefined) {
+    // A provider failure resolves rather than rejects, as long as nothing else also went wrong. Not
+    // an extraction turn's: its caller reads the reply, and the exit code is what says there is none.
+    if (!extracting && primaryError instanceof ProviderFailureError && fetchBackError === undefined && resultError === undefined) {
       return result;
     }
 
-    const errors = [primaryError, fetchBackError].filter((error) => error !== undefined);
+    const turnError =
+      extracting && primaryError === undefined && status === "not-converged"
+        ? new Error("The extraction turn reached the wall-clock ceiling before it ended.")
+        : undefined;
+    const errors = [primaryError ?? turnError, fetchBackError].filter((error) => error !== undefined);
     if (errors.length === 2) {
       throw attachResult(new AggregateError(errors, "Run failed and Fetch-back also failed"), result);
     }
