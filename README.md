@@ -629,7 +629,10 @@ Brings back the branch of every Run that died without its Fetch-back, for exampl
 `kill -9` or a crash. A Run holds its own lock while it is alive, so recover never touches a live
 Run, and it skips a finished Run whose result says its Fetch-back completed: that branch is yours
 to merge, delete or move on, and recover never re-creates or reports it. For a dead Run, it first
-removes the Run's container, so the agent cannot keep writing to the Clone. Then it fetches the
+removes the Run's container, or with `--no-container` kills the agent's process groups, so the
+agent cannot keep writing to the Clone; it asks Docker only about Runs that used a container. A Run
+killed during an `--extract` turn gets nothing fetched back: its Clone's branch goes back to where
+the turn began and its result keeps its verdict. Otherwise it fetches the
 branch into the repo the Run came from, at the Clone's last commit, and settles its Run result: a
 Run killed before it wrote one gets a `not-converged`, `interrupted: …` result, so `status`,
 `crisol gc` and `--continue` treat it like any finished Run. Fetch-back moves the branch only from

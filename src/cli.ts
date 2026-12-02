@@ -371,6 +371,8 @@ function formatOutcome(outcome: RecoverOutcome): string {
       return `Run ${outcome.run}: up to date.`;
     case "never-cut":
       return `Run ${outcome.run}: ended before cutting a branch.`;
+    case "extraction":
+      return `Run ${outcome.run}: an extraction turn died; nothing was fetched back, and ${outcome.branch} stays at ${outcome.sha.slice(0, 7)}.`;
   }
 }
 

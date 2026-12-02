@@ -53,6 +53,7 @@ import {
   crisolHome,
   runDir,
   runGatesPath,
+  runHostGroupsPath,
   runInstallDirtPath,
   runLockPath,
   runLogPath,
@@ -178,6 +179,7 @@ export interface RunLockRecord {
   adapter?: string;
   model?: string;
   noContainer?: true;
+  extract?: true;
   /**
    * The host branch's sha when the round began, `null` if it did not exist. Fetch-back overwrites
    * only a branch still at it, or fast-forwards. Absent in a lock record that predates the field.
@@ -567,6 +569,7 @@ interface PreparedRun {
   noContainer: boolean;
   network: NetworkMode;
   continued?: ContinuedRun;
+  extract: boolean;
   model: string | undefined;
 }
 
@@ -902,6 +905,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     noContainer,
     network,
     continued,
+    extract: continued !== undefined && options.extract === true,
     // Without this a Continuation would silently fall back to the CLI's default model mid-session.
     model: options.model ?? continued?.model,
   };
@@ -919,6 +923,7 @@ function roundRecord(prepared: PreparedRun): RoundRecord {
     ...(prepared.adapter.name !== undefined ? { adapter: prepared.adapter.name } : {}),
     ...(prepared.model !== undefined ? { model: prepared.model } : {}),
     ...(prepared.noContainer ? { noContainer: true as const } : {}),
+    ...(prepared.extract ? { extract: true as const } : {}),
     roundStart: prepared.continued?.roundStart ?? null,
   };
 }
@@ -1488,7 +1493,13 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         ...hostSessionEnv,
       };
       if (noContainer) {
-        sandbox = startHostSandbox({ cwd: clonePath, env: sandboxEnv, secretEnvNames, secretEnv: adapterSecretValues });
+        sandbox = startHostSandbox({
+          cwd: clonePath,
+          env: sandboxEnv,
+          secretEnvNames,
+          secretEnv: adapterSecretValues,
+          groupsFile: runHostGroupsPath(id, home),
+        });
       } else {
         sandbox = await startSandbox({
           image: image!,

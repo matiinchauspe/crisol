@@ -1,3 +1,4 @@
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ExecResult, Sandbox, StopResult } from "./docker";
 
 /**
@@ -44,6 +45,8 @@ export interface StartHostSandboxOptions {
   env: Record<string, string>;
   secretEnvNames?: readonly string[];
   secretEnv?: Record<string, string>;
+  /** Where the live process groups are kept, for `crisol recover` to end them if Crisol dies first. */
+  groupsFile?: string;
 }
 
 function hostEnv(options: StartHostSandboxOptions): Record<string, string> {
@@ -99,6 +102,14 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
   // it is removed: only `stop` ends a command's children.
   const groups = new Map<number, Bun.Subprocess>();
   let stopped = false;
+  // Best-effort: losing the record costs only a recover that cannot end what a dead Run left.
+  const recordGroups = (): void => {
+    if (options.groupsFile === undefined) return;
+    try {
+      if (groups.size === 0) rmSync(options.groupsFile, { force: true });
+      else writeFileSync(options.groupsFile, JSON.stringify([...groups.keys()]));
+    } catch {}
+  };
 
   return {
     host: true,
@@ -122,6 +133,7 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
         return { exitCode: -1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
       }
       groups.set(proc.pid, proc);
+      recordGroups();
       try {
         const [stdout, stderr, exitCode] = await Promise.all([
           readUntilExit(proc.stdout, proc.exited),
@@ -131,7 +143,10 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
         return { exitCode, stdout, stderr };
       } finally {
         // An empty group's id can be reused by an unrelated process, which `stop` must never signal.
-        if (!groupAlive(proc.pid)) groups.delete(proc.pid);
+        if (!groupAlive(proc.pid)) {
+          groups.delete(proc.pid);
+          recordGroups();
+        }
       }
     },
     async stop(): Promise<StopResult> {
@@ -147,7 +162,31 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
         }
       }
       groups.clear();
+      recordGroups();
       return { ok: true, stderr: "" };
     },
   };
+}
+
+/**
+ * Ends the groups a dead Run's host Sandbox recorded. A group id can be reused once its last process
+ * exits, so only a group still alive is signalled, and the record is dropped once read.
+ */
+export function killRecordedGroups(groupsFile: string): number[] {
+  let pgids: unknown;
+  try {
+    pgids = JSON.parse(readFileSync(groupsFile, "utf8"));
+  } catch {
+    return [];
+  }
+  const killed: number[] = [];
+  for (const pgid of Array.isArray(pgids) ? pgids : []) {
+    if (!Number.isInteger(pgid) || pgid <= 1 || !groupAlive(pgid)) continue;
+    try {
+      process.kill(-pgid, "SIGKILL");
+      killed.push(pgid);
+    } catch {}
+  }
+  rmSync(groupsFile, { force: true });
+  return killed;
 }

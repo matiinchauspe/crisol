@@ -125,3 +125,15 @@ export function runInstallDirtPath(id: string, home: string = crisolHome()): str
 export function runGatesPath(id: string, home: string = crisolHome()): string {
   return path.join(runDir(id, home), "gates.json");
 }
+
+export function runHostGroupsPath(id: string, home: string = crisolHome()): string {
+  return path.join(runDir(id, home), "host-groups.json");
+}
+
+/**
+ * Present while the Clone's branch was put back by writing its ref, which leaves the index and the
+ * working tree where the agent left them; the next round resets both inside its own Sandbox.
+ */
+export function runCloneResetPath(id: string, home: string = crisolHome()): string {
+  return path.join(runDir(id, home), "clone-reset");
+}
