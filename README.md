@@ -135,7 +135,7 @@ full name is how you tell it you trust this one. A plain `brew install crisol` f
 ## Usage
 
 ```
-crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>]
+crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>] [--model <id>]
 crisol allow <host> [--repo]
 crisol status
 crisol logs <run>
@@ -159,6 +159,7 @@ crisol --version
 | `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive integer. |
 | `--network <allowlist\|learn\|open>` | `allowlist` | `learn` lets the Run reach any host and records which; `open` drops the wall. See [Network](#network). |
 | `--adapter <fake\|claude-code>` | `claude-code`; on `--continue`, the Run's own recorded Adapter | Which Adapter runs the Task. `claude-code` runs Claude Code (`crisol auth` first — see [Credentials](#credentials)); `fake` is the suite's own scripted stand-in, which does no work. See [Continue a Run](#continue-a-run) for how a Continuation matches it. |
+| `--model <id>` | the agent CLI's own default | The model the agent works with, passed to the Adapter on every turn (for `claude-code`, as `claude --model <id>`) and kept as `model` in the Run result. On `--continue`, the Run's recorded model unless this names another. |
 | `--json` | off | Print the Run result as JSON instead of the block a person reads — one JSON line per Run when there are several Tasks. |
 | `--detach` | off | Return at once with the run id and let the Run finish in the background. One Task only, and not with `--json`. See [Detach, status and logs](#detach-status-and-logs). |
 
@@ -696,7 +697,8 @@ The fields are only ever added within 0.x, never renamed or removed:
 ```
 
 `adapter` names which Adapter made this round — see [Continue a Run](#continue-a-run) for how a
-Continuation matches it.
+Continuation matches it. `model` is there only when `--model` named one, on this round or an
+earlier round it continues.
 `status` is `verified` once every declared Gate is green, `not-converged` (with
 `reason: "ceiling"`) if it never gets there within the ceiling (5 iterations or 60 minutes by
 default — see [The ceiling](#the-ceiling)), and `unverified` when no Gate is declared anywhere —

@@ -143,11 +143,17 @@ export function buildAgentLayerSpec(options: {
 
 const CLAUDE_CLI_FLAGS = ["--dangerously-skip-permissions", "--output-format", "json"];
 
+/** Sent on a resume too: a resumed session otherwise reverts to the CLI's default, not the model the Run named. */
+function modelArgs(model: string | undefined): string[] {
+  return model !== undefined ? ["--model", model] : [];
+}
+
 export interface BuildLaunchArgsOptions {
   binary: string;
   instructions?: string;
   /** Chosen before launch, so Tenaza can label the session before the agent's first hook fires. */
   sessionId?: string;
+  model?: string;
 }
 
 /**
@@ -155,8 +161,8 @@ export interface BuildLaunchArgsOptions {
  * `instructions` ride on launch only: a resumed session already carries them in its history.
  */
 export function buildLaunchArgs(options: BuildLaunchArgsOptions): string[] {
-  const { binary, instructions, sessionId } = options;
-  const args = [binary, "-p", ...CLAUDE_CLI_FLAGS];
+  const { binary, instructions, sessionId, model } = options;
+  const args = [binary, "-p", ...CLAUDE_CLI_FLAGS, ...modelArgs(model)];
   if (sessionId !== undefined) {
     args.push("--session-id", sessionId);
   }
@@ -169,12 +175,13 @@ export function buildLaunchArgs(options: BuildLaunchArgsOptions): string[] {
 export interface BuildResumeArgsOptions {
   binary: string;
   sessionId: string;
+  model?: string;
 }
 
 /** The feedback goes over stdin too: it carries a Gate's whole output. */
 export function buildResumeArgs(options: BuildResumeArgsOptions): string[] {
-  const { binary, sessionId } = options;
-  return [binary, "-p", "--resume", sessionId, ...CLAUDE_CLI_FLAGS];
+  const { binary, sessionId, model } = options;
+  return [binary, "-p", "--resume", sessionId, ...CLAUDE_CLI_FLAGS, ...modelArgs(model)];
 }
 
 interface ClaudeCliResult {
@@ -302,7 +309,7 @@ export class ClaudeCodeAdapter implements Adapter {
       sessionId = crypto.randomUUID();
       await this.labelProject(ctx, sessionId);
     }
-    const args = buildLaunchArgs({ binary: this.binary, instructions: ctx.instructions, sessionId });
+    const args = buildLaunchArgs({ binary: this.binary, instructions: ctx.instructions, sessionId, model: ctx.model });
     const result = await ctx.sandbox.exec(args, ctx.prompt);
     if (result.exitCode !== 0) {
       throw turnFailure(this.binary, result);
@@ -348,7 +355,7 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private async resume(ctx: AdapterContext, sessionId: string, message: string): Promise<string | undefined> {
-    const args = buildResumeArgs({ binary: this.binary, sessionId });
+    const args = buildResumeArgs({ binary: this.binary, sessionId, model: ctx.model });
     const result = await ctx.sandbox.exec(args, message);
     if (result.exitCode !== 0) {
       throw turnFailure(this.binary, result);

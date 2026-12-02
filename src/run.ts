@@ -125,6 +125,8 @@ export interface RunResult {
   reason?: string;
   /** Which Adapter made this round. Absent for a Run that ended before resolving one, or whose Adapter has no name. */
   adapter?: string;
+  /** The model this round asked the Adapter for. Absent when none was named, so the agent CLI chose its default. */
+  model?: string;
   iterations: number;
   gates: Gate[];
   network: NetworkMode;
@@ -171,6 +173,7 @@ export interface RunLockRecord {
   base?: string;
   network?: NetworkMode;
   adapter?: string;
+  model?: string;
   /**
    * The host branch's sha when the round began, `null` if it did not exist. Fetch-back overwrites
    * only a branch still at it, or fast-forwards. Absent in a lock record that predates the field.
@@ -188,6 +191,7 @@ export interface RunOptions extends TaskInput {
   name?: string;
   home?: string;
   adapter?: Adapter;
+  model?: string;
   /** Test seam: forces a run-id collision. */
   generateRunId?: () => string;
   /** Test seam: a real `docker build` cannot be made to fail on demand. */
@@ -553,6 +557,7 @@ interface PreparedRun {
   services: ServiceSpec[];
   noContainer: boolean;
   continued?: ContinuedRun;
+  model: string | undefined;
 }
 
 interface ContinuedRun {
@@ -564,6 +569,7 @@ interface ContinuedRun {
   /** Absent for a Run that predates `gates.json`. */
   gates?: readonly string[];
   adapterName?: string;
+  model?: string;
   roundStart: string | null;
 }
 
@@ -668,6 +674,7 @@ function findContinuedRun(hostRepoPath: string, home: string, branch: string): C
     sessionId,
     gates: readKeptGates(id, home),
     adapterName: ownerResult.adapter,
+    model: ownerResult.model,
     roundStart,
   };
 }
@@ -861,6 +868,8 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     services,
     noContainer,
     continued,
+    // Without this a Continuation would silently fall back to the CLI's default model mid-session.
+    model: options.model ?? continued?.model,
   };
 }
 
@@ -874,6 +883,7 @@ function roundRecord(prepared: PreparedRun, options: RunOptions): RoundRecord {
     base: `${prepared.baseRef}@${prepared.baseSha}`,
     network: networkOf(options),
     ...(prepared.adapter.name !== undefined ? { adapter: prepared.adapter.name } : {}),
+    ...(prepared.model !== undefined ? { model: prepared.model } : {}),
     roundStart: prepared.continued?.roundStart ?? null,
   };
 }
@@ -1116,6 +1126,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     services,
     noContainer,
     continued,
+    model,
   } = prepared;
 
   if (preStart.unguarded !== undefined) {
@@ -1434,7 +1445,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throwIfStopped(clock);
 
       try {
-        await untilStopped(converge({ sandbox, repoPath: clonePath, hostRepoPath, prompt, instructions }, clock), clock);
+        await untilStopped(converge({ sandbox, repoPath: clonePath, hostRepoPath, prompt, instructions, model }, clock), clock);
       } catch (error) {
         if (!(error instanceof CeilingReached)) throw error;
         status = "not-converged";
@@ -1566,6 +1577,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       status,
       ...(reason !== undefined ? { reason } : {}),
       ...(adapter.name !== undefined ? { adapter: adapter.name } : {}),
+      ...(model !== undefined ? { model } : {}),
       iterations,
       gates: gateResults,
       network: networkMode,

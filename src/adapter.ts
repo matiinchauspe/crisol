@@ -32,6 +32,7 @@ export interface AdapterContext {
   prompt: string;
   /** `~/.crisol/instructions.md`, when present; the global `~/.claude/CLAUDE.md` never reaches a Run. */
   instructions?: string;
+  model?: string;
 }
 
 export interface Adapter {

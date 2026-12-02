@@ -40,6 +40,7 @@ export function readRunLockRecord(id: string, home: string): RunLockRecord | und
       ...(typeof record.base === "string" ? { base: record.base } : {}),
       ...(typeof record.network === "string" ? { network: record.network } : {}),
       ...(typeof record.adapter === "string" ? { adapter: record.adapter } : {}),
+      ...(typeof record.model === "string" ? { model: record.model } : {}),
       ...(typeof record.roundStart === "string" || record.roundStart === null ? { roundStart: record.roundStart } : {}),
     };
   } catch {
@@ -81,6 +82,7 @@ function interruptedFirstRound(id: string, record: RunLockRecord): RunResult | u
     status: "not-converged",
     reason: INTERRUPTED,
     ...(record.adapter !== undefined ? { adapter: record.adapter } : {}),
+    ...(record.model !== undefined ? { model: record.model } : {}),
     iterations: 0,
     gates: [],
     network: record.network,
@@ -100,6 +102,7 @@ function interruptedContinuation(result: RunResult): RunResult {
     status: "not-converged",
     reason: INTERRUPTED,
     ...(result.adapter !== undefined ? { adapter: result.adapter } : {}),
+    ...(result.model !== undefined ? { model: result.model } : {}),
     iterations: result.iterations,
     gates: result.gates,
     network: result.network,

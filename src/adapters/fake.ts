@@ -103,6 +103,15 @@ function recordSecretScript(name: string): string[] {
   return [`printf '%s' "$${name}" > ${file}`, `git add ${file}`, `git commit --quiet -m 'test: record the ${name} the Adapter received'`];
 }
 
+/** `--allow-empty` since resuming on the same model changes no file. */
+function recordModelScript(model: string): string[] {
+  return [
+    `printf '%s' '${model.replaceAll("'", "'\\''")}' > MODEL_SEEN.txt`,
+    "git add MODEL_SEEN.txt",
+    "git commit --quiet --allow-empty -m 'test: record the model the Adapter received'",
+  ];
+}
+
 export interface ProviderFailure {
   category: string;
   message?: string;
@@ -151,6 +160,7 @@ export class FakeAdapter implements Adapter {
     }
     await this.runScript(ctx, this.launchScript);
     await this.runScript(ctx, this.secretNames.flatMap(recordSecretScript));
+    if (ctx.model !== undefined) await this.runScript(ctx, recordModelScript(ctx.model));
     this.session = `fake-${crypto.randomUUID()}`;
     if (this.sessionStore !== undefined) {
       await this.runScript(ctx, [`echo launched > ${this.sessionStore}/${this.session}`]);
@@ -169,6 +179,7 @@ export class FakeAdapter implements Adapter {
     }
     this.session = sessionId;
     await this.runScript(ctx, this.fakeSession.continueScript ?? DEFAULT_SCRIPT);
+    if (ctx.model !== undefined) await this.runScript(ctx, recordModelScript(ctx.model));
     return this.messages.continue;
   }
 

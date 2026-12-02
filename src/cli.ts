@@ -29,7 +29,7 @@ import { CLAUDE_TOKEN_SECRET_NAME } from "./secret-store";
 
 const USAGE =
   'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... ' +
-  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--adapter <fake|claude-code>]";
+  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--adapter <fake|claude-code>] [--model <id>]";
 
 const ALLOW_USAGE = "Usage: crisol allow <host> [--repo]";
 
@@ -87,6 +87,7 @@ interface ParsedRunArgs {
   network?: NetworkMode;
   noContainer: boolean;
   adapterName?: AdapterName;
+  model?: string;
 }
 
 /** A value that looks like another flag is a usage error, or `--base --json` would quietly run with no base. */
@@ -140,6 +141,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
   let network: NetworkMode | undefined;
   let noContainer = false;
   let adapterName: AdapterName | undefined;
+  let model: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -183,6 +185,9 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       noContainer = true;
     } else if (arg === "--adapter") {
       adapterName = readAdapterFlagValue(argv, i + 1);
+      i++;
+    } else if (arg === "--model") {
+      model = readFlagValue(argv, i + 1, "--model");
       i++;
     } else if (!arg.startsWith("--")) {
       tasks.push(arg);
@@ -243,6 +248,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     network,
     noContainer,
     adapterName,
+    model,
   };
 }
 
@@ -656,6 +662,7 @@ async function main(argv: string[]): Promise<number> {
     network: args.network,
     noContainer: args.noContainer,
     adapter: adapterName !== undefined ? createAdapter(adapterName) : undefined,
+    model: args.model,
     adapterByName: createAdapter,
   };
 
