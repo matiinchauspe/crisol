@@ -40,6 +40,31 @@ describe("crisol run --no-container", () => {
     }
   });
 
+  test("a Continuation stays on the host without --no-container being passed again", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    const tools = wrapTools(DOCKER_SUBCOMMANDS.map((subcommand) => ({ tool: "docker", subcommand, mode: { kind: "fail-always" } })));
+    const env = { PATH: `${tools.binDir}:${process.env.PATH}` };
+    try {
+      const first = await runCli(["run", "say hello", "--adapter", "fake", "--no-container", "--name", "on-host", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+        env,
+      });
+      expect(JSON.parse(first.stdout)).toMatchObject({ status: "verified", noContainer: true });
+
+      const again = await runCli(["run", "say more", "--continue", "on-host", "--json"], { cwd: repo.path, home: home.path, env });
+
+      expect(again.stderr).not.toContain("docker");
+      expect(again.exitCode).toBe(0);
+      expect(JSON.parse(again.stdout)).toMatchObject({ status: "verified", network: "open", noContainer: true });
+      for (const subcommand of DOCKER_SUBCOMMANDS) expect(tools.hits("docker", subcommand)).toEqual([]);
+    } finally {
+      tools.cleanup();
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
   test("a red Gate that never turns green ends not-converged at the ceiling, as in a container", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();

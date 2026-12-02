@@ -127,6 +127,8 @@ export interface RunResult {
   adapter?: string;
   /** The model this round asked the Adapter for. Absent when none was named, so the agent CLI chose its default. */
   model?: string;
+  /** Set when the Run used the host as its Sandbox; a Continuation keeps it. */
+  noContainer?: true;
   iterations: number;
   gates: Gate[];
   network: NetworkMode;
@@ -174,6 +176,7 @@ export interface RunLockRecord {
   network?: NetworkMode;
   adapter?: string;
   model?: string;
+  noContainer?: true;
   /**
    * The host branch's sha when the round began, `null` if it did not exist. Fetch-back overwrites
    * only a branch still at it, or fast-forwards. Absent in a lock record that predates the field.
@@ -561,6 +564,7 @@ interface PreparedRun {
   allowlist: AllowlistEntry[];
   services: ServiceSpec[];
   noContainer: boolean;
+  network: NetworkMode;
   continued?: ContinuedRun;
   model: string | undefined;
 }
@@ -575,6 +579,7 @@ interface ContinuedRun {
   gates?: readonly string[];
   adapterName?: string;
   model?: string;
+  noContainer: boolean;
   roundStart: string | null;
   result: RunResult;
 }
@@ -681,6 +686,7 @@ function findContinuedRun(hostRepoPath: string, home: string, branch: string): C
     gates: readKeptGates(id, home),
     adapterName: ownerResult.adapter,
     model: ownerResult.model,
+    noContainer: ownerResult.noContainer === true,
     roundStart,
     result: ownerResult,
   };
@@ -806,14 +812,19 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const repoSecretNames = readRepoSecretNames(hostRepoPath, baseSha);
   assertDeclaredSecretsPresent(repoSecretNames);
 
+  const noContainer = options.noContainer === true || continued?.noContainer === true;
+  if (noContainer && options.network !== undefined && options.network !== "open") {
+    throw new Error(`This Run has no container and so no network wall; --network ${options.network} cannot be enforced.`);
+  }
+  const network = networkOf(noContainer, options.network);
+
   // Only a wall enforces the levels, so only an allowlist Run reads them: a bad line in one fails
   // that Run now, and never breaks the learn or open escape hatches.
-  const allowlist = networkOf(options) === "allowlist" ? allowlistByLevel(home, readRepoLevelAtCommit(hostRepoPath, baseSha)) : [];
+  const allowlist = network === "allowlist" ? allowlistByLevel(home, readRepoLevelAtCommit(hostRepoPath, baseSha)) : [];
 
   // Validated before any side effect, like every other `.crisol/` declaration: a bad compose key
   // fails the Run here, before a Clone or a branch exists.
   const services = readRepoServices(hostRepoPath, baseSha);
-  const noContainer = options.noContainer === true;
   if (noContainer && services.length > 0) {
     throw new Error(
       `This repo declares Services (${services.map((service) => service.name).join(", ")}), which run as containers; ` +
@@ -882,6 +893,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     allowlist,
     services,
     noContainer,
+    network,
     continued,
     // Without this a Continuation would silently fall back to the CLI's default model mid-session.
     model: options.model ?? continued?.model,
@@ -889,16 +901,17 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
 }
 
 /** A host Sandbox has no wall, so the Run reports the open network it actually has. */
-function networkOf(options: RunOptions): NetworkMode {
-  return options.noContainer ? "open" : (options.network ?? "allowlist");
+function networkOf(noContainer: boolean, network: NetworkMode | undefined): NetworkMode {
+  return noContainer ? "open" : (network ?? "allowlist");
 }
 
-function roundRecord(prepared: PreparedRun, options: RunOptions): RoundRecord {
+function roundRecord(prepared: PreparedRun): RoundRecord {
   return {
     base: `${prepared.baseRef}@${prepared.baseSha}`,
-    network: networkOf(options),
+    network: prepared.network,
     ...(prepared.adapter.name !== undefined ? { adapter: prepared.adapter.name } : {}),
     ...(prepared.model !== undefined ? { model: prepared.model } : {}),
+    ...(prepared.noContainer ? { noContainer: true as const } : {}),
     roundStart: prepared.continued?.roundStart ?? null,
   };
 }
@@ -912,7 +925,7 @@ function reserveFresh(prepared: PreparedRun, options: RunOptions): Reservation {
       home,
       options.name,
       options.generateRunId ?? generateRunId,
-      roundRecord(prepared, options),
+      roundRecord(prepared),
     );
     writeFileSync(runLogPath(reservation.id, home), "");
     writeFileSync(runPromptPath(reservation.id, home), prepared.prompt);
@@ -936,7 +949,7 @@ function reserveFresh(prepared: PreparedRun, options: RunOptions): Reservation {
 function reserveContinuation(prepared: PreparedRun, continued: ContinuedRun, options: RunOptions): Reservation {
   const { home, hostRepoPath } = prepared;
   const priorLockTime = statSync(runLockPath(continued.id, home)).mtime;
-  const lock = lockRun(continued.id, home, { host: hostRepoPath, branch: continued.branch, ...roundRecord(prepared, options) });
+  const lock = lockRun(continued.id, home, { host: hostRepoPath, branch: continued.branch, ...roundRecord(prepared) });
   appendLog(
     runLogPath(continued.id, home),
     `continuation of ${continued.branch} reserved, resuming session ${continued.sessionId}: ` +
@@ -1058,7 +1071,7 @@ export async function reserveDetachedRun(options: RunOptions): Promise<DetachedR
     lock: reservation.lock,
     discard: () => discardReservation(reservation, prepared.home),
     end: (error) =>
-      endUnstartedRun(reservation, prepared.home, base, networkOf(options), undefined, error, prepared.adapter.name),
+      endUnstartedRun(reservation, prepared.home, base, prepared.network, undefined, error, prepared.adapter.name),
   };
 }
 
@@ -1075,7 +1088,8 @@ function interruptedBeforeReserving(): Error {
  */
 export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): Promise<RunResult> {
   const home = options.home ?? crisolHome();
-  const networkMode = networkOf(options);
+  // Before pre-flight, what the options name; after it, what a Continuation inherited too.
+  let networkMode = networkOf(options.noContainer === true, options.network);
   let reservation: Reservation;
   let prepared: PreparedRun;
   let base: string;
@@ -1119,6 +1133,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throw attachResult(error, result);
     }
   }
+  networkMode = prepared.network;
   const {
     hostRepoPath,
     identity,
@@ -1690,6 +1705,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}),
       ...(adapter.name !== undefined ? { adapter: adapter.name } : {}),
       ...(model !== undefined ? { model } : {}),
+      ...(noContainer ? { noContainer: true as const } : {}),
       iterations: verdict.iterations,
       gates: verdict.gates,
       network: networkMode,
