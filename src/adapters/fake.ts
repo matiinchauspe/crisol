@@ -94,6 +94,15 @@ export const WIDEN_REPO_LEVEL_SCRIPT: readonly string[] = [
   "git commit --quiet -m 'chore: allow a host'",
 ];
 
+/**
+ * Commits the value the Sandbox holds for `name`, the only way a test outside the Sandbox sees what
+ * reached the Adapter. The value is a test's throwaway, never a real credential.
+ */
+function recordSecretScript(name: string): string[] {
+  const file = `SECRET_SEEN_${name}.txt`;
+  return [`printf '%s' "$${name}" > ${file}`, `git add ${file}`, `git commit --quiet -m 'test: record the ${name} the Adapter received'`];
+}
+
 export interface ProviderFailure {
   category: string;
   message?: string;
@@ -127,13 +136,13 @@ export class FakeAdapter implements Adapter {
     private readonly providerFailure?: ProviderFailure,
     private readonly messages: FakeMessages = {},
     private readonly fakeSession: FakeSession = {},
+    private readonly secretNames: readonly string[] = [],
   ) {
     this.sessionStore = fakeSession.store;
   }
 
-  // Fake Adapter never calls a real provider or wires into Tenaza — nothing to declare.
   declarePreStart(): PreStartDeclaration {
-    return { envNames: [], mounts: [] };
+    return { envNames: this.secretNames, mounts: [] };
   }
 
   async launch(ctx: AdapterContext): Promise<string | void> {
@@ -141,6 +150,7 @@ export class FakeAdapter implements Adapter {
       throw new ProviderFailureError(this.providerFailure.category, this.providerFailure.message);
     }
     await this.runScript(ctx, this.launchScript);
+    await this.runScript(ctx, this.secretNames.flatMap(recordSecretScript));
     this.session = `fake-${crypto.randomUUID()}`;
     if (this.sessionStore !== undefined) {
       await this.runScript(ctx, [`echo launched > ${this.sessionStore}/${this.session}`]);

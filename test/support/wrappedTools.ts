@@ -17,7 +17,7 @@ export type WrapMode =
   | { kind: "pass-once" };
 
 export interface WrapRule {
-  tool: "git" | "docker";
+  tool: "git" | "docker" | "security";
   /** Matched against each argument exactly: `clone`, `fetch`, `run`, `rm`. */
   subcommand: string;
   mode: WrapMode;
@@ -27,7 +27,7 @@ export interface WrappedTools {
   /** Prepend to the `PATH` handed to `crisol`. */
   binDir: string;
   /** One line per invocation that matched `subcommand`, holding the wrapper's own pid. */
-  hits(tool: "git" | "docker", subcommand: string): number[];
+  hits(tool: "git" | "docker" | "security", subcommand: string): number[];
   cleanup(): void;
 }
 
@@ -45,15 +45,14 @@ function behaviour(mode: WrapMode, hitFile: string): string {
 }
 
 /**
- * Shell wrappers standing in for `git` and `docker` on `PATH`: the outside tools are the
- * only place a test can make a step slow or failing on demand. Every other invocation
- * runs the real binary untouched.
+ * Shell wrappers for the outside tools (`git`, `docker`, `security`) on `PATH`: the only place a
+ * test can make a step slow or failing on demand. Every other invocation runs the real binary.
  */
 export function wrapTools(rules: readonly WrapRule[]): WrappedTools {
   const binDir = mkdtempSync(path.join(tmpdir(), "crisol-wrapped-bin-"));
   const hitPath = (tool: string, subcommand: string) => path.join(binDir, `${tool}-${subcommand}.hits`);
 
-  for (const tool of ["git", "docker"] as const) {
+  for (const tool of ["git", "docker", "security"] as const) {
     const toolRules = rules.filter((rule) => rule.tool === tool);
     if (toolRules.length === 0) continue;
     const real = Bun.which(tool);

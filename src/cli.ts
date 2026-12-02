@@ -62,7 +62,11 @@ const STAND_IN_MESSAGE = "The scripted stand-in Adapter ran; no agent worked on 
  */
 function createAdapter(name: string): Adapter {
   if (name === "claude-code") return new ClaudeCodeAdapter();
-  if (name === "fake") return new FakeAdapter(DEFAULT_SCRIPT, undefined, undefined, { launch: STAND_IN_MESSAGE, continue: STAND_IN_MESSAGE });
+  if (name === "fake") {
+    // The stand-in declares no secret of its own, so a test at the CLI seam names the ones it needs.
+    const secretNames = (process.env.CRISOL_FAKE_SECRETS ?? "").split(",").filter((secret) => secret !== "");
+    return new FakeAdapter(DEFAULT_SCRIPT, undefined, undefined, { launch: STAND_IN_MESSAGE, continue: STAND_IN_MESSAGE }, {}, secretNames);
+  }
   throw new Error(`Run recorded an unknown Adapter "${name}"; pass --adapter explicitly to continue it.`);
 }
 
