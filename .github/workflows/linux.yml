@@ -1,0 +1,61 @@
+name: Linux
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  no-container:
+    name: Run with no container on ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      # The runner image ships Docker, which would hide a Run that quietly used it.
+      - name: Put a docker that fails ahead of the real one
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/no-docker"
+          printf '#!/bin/sh\necho "docker was called" >&2\nexit 99\n' > "$RUNNER_TEMP/no-docker/docker"
+          chmod +x "$RUNNER_TEMP/no-docker/docker"
+          echo "$RUNNER_TEMP/no-docker" >> "$GITHUB_PATH"
+
+      - name: Compile the Linux binary
+        run: bun run build:linux
+
+      - name: The binary runs
+        run: test "$(dist/crisol-linux-x64 --version)" = "$(bun -e 'console.log(require("./package.json").version)')"
+
+      - name: A Run with one Gate ends verified
+        run: |
+          set -euo pipefail
+          export CRISOL_HOME="$RUNNER_TEMP/crisol-home"
+          repo="$RUNNER_TEMP/repo"
+          git init --quiet -b main "$repo"
+          cd "$repo"
+          git config user.name "ci"
+          git config user.email "ci@example.com"
+          echo hello > README.md
+          mkdir .crisol
+          printf 'gates = ["true"]\n' > .crisol/config.toml
+          git add .
+          git commit --quiet -m "chore: initial commit"
+          "$GITHUB_WORKSPACE/dist/crisol-linux-x64" run "say hello" --adapter fake --no-container --json | tee "$RUNNER_TEMP/result.json"
+          test "$(jq -r .status "$RUNNER_TEMP/result.json")" = "verified"
+
+      - name: The suites that need no container
+        run: bun test test/no-container.test.ts test/platform.test.ts test/slots.test.ts
