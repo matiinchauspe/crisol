@@ -152,6 +152,11 @@ export function checkoutNewBranch(clonePath: string, name: string, baseSha: stri
   runOrThrow(["git", "-C", clonePath, "checkout", "--quiet", "-b", name, baseSha]);
 }
 
+/** Like `checkoutNewBranch`, only while the Clone's `.git` is still the one `cloneLocal` made. */
+export function removeOrigin(clonePath: string): void {
+  runOrThrow(["git", "-C", clonePath, "remote", "remove", "origin"]);
+}
+
 /** `undefined` when `repoPath` has no such branch, or is not a repo at all. */
 export function branchSha(repoPath: string, name: string): string | undefined {
   const result = run(["git", "-C", repoPath, "rev-parse", "--verify", "--quiet", `refs/heads/${name}`]);

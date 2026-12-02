@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Adapter } from "../src/adapter";
 import { TOOLCHAIN_HOST_ENV, startHostSandbox } from "../src/host-sandbox";
+import { runRepoPath } from "../src/paths";
 import { run } from "../src/run";
 import { createTempHome } from "./support/crisolHome";
 import { commitFiles, createFixtureRepo } from "./support/fixtureRepo";
@@ -65,6 +66,27 @@ describe("crisol run --no-container", () => {
       repo.cleanup();
     }
   });
+
+  test("the Clone has no origin, and Fetch-back still brings the branch home", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const result = await runCli(["run", "say hello", "--adapter", "fake", "--no-container", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+
+      const payload = JSON.parse(result.stdout);
+      expect(payload).toMatchObject({ status: "verified", fetchBack: true });
+      expect(commitSubjects(repo.path, payload.branch)).toContain("feat: record the walking-skeleton run");
+      const remotes = Bun.spawnSync(["git", "-C", runRepoPath(payload.run, home.path), "remote"], { stdout: "pipe" });
+      expect(remotes.stdout.toString("utf8").trim()).toBe("");
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
   test("a red Gate that never turns green ends not-converged at the ceiling, as in a container", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();

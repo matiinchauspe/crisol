@@ -43,6 +43,7 @@ import {
   isReachableFromClonedRefs,
   isValidBranchName,
   readIdentity,
+  removeOrigin,
   resolveBaseSha,
   scanCommitsForWarnings,
   tagExists,
@@ -1395,6 +1396,9 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         // Made even when a signal already landed: an interrupted Run still leaves its branch.
         cloneLocal(hostRepoPath, clonePath);
         checkoutNewBranch(clonePath, branch, baseSha);
+        // Through `origin` a host process reads the host repo's own `.git`, an Actions token in its
+        // config among it. Fetch-back reads the Clone by path and never needs it.
+        if (noContainer) removeOrigin(clonePath);
         appendLog(logPath, `clone ready at ${clonePath}, branch ${branch} cut from ${baseSha}`);
       }
       await letSignalsLand();
