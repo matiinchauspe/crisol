@@ -135,7 +135,7 @@ full name is how you tell it you trust this one. A plain `brew install crisol` f
 ## Usage
 
 ```
-crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>] [--model <id>]
+crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>] [--model <id>]
 crisol allow <host> [--repo]
 crisol status
 crisol logs <run>
@@ -154,6 +154,7 @@ crisol --version
 | `--base <ref>` | your current `HEAD` | Branch, tag or sha to cut the Run's branch from. It must be reachable from a local branch, a tag or `HEAD`, because that is all the Clone receives. To use `origin/main`, check it out or fast-forward a local branch onto it first. |
 | `--name <branch>` | `crisol/<id>` | The branch name the Run leaves in your repo. Refused before anything happens if it clashes with an existing branch, a tag, or a branch path (for example `feat` vs `feat/x`). Only with a single Task. |
 | `--continue <branch>` | none | Takes up again the finished Run whose own Clone still holds this branch, with the Task as the new request. Not with `--name`, `--base`, `--detach` or several Tasks. See [Continue a Run](#continue-a-run). |
+| `--extract` | off | With `--continue`: sends the request as one turn that runs no Gate and spends no iteration; the Run result keeps its `status`, `gates` and `iterations`, and `finalMessage` is the agent's reply. See [Ask a finished Run a question](#ask-a-finished-run-a-question). Not without `--continue`, nor with `--gate` or `--max-iterations`. |
 | `--gate <cmd>` | none | A command whose exit code decides whether the work is right. Repeatable. Any `--gate` replaces your repo's own `.crisol/config.toml` Gates entirely — it never merges with them. |
 | `--max-iterations <n>` | `5` | Overrides how many Gate-fail-then-resume attempts this Run gets before `not-converged`. Must be a positive integer. |
 | `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive integer. |
@@ -345,6 +346,19 @@ outcome. A Continuation stopped while still queued for a Slot changed nothing, s
 round's result stays current. One killed mid-round shows `dead`; after `crisol recover`, its result reads
 `not-converged`, `interrupted: …`, with no `finalMessage` — the round before it never wrote one, so
 that message is dropped rather than shown as this round's own.
+
+### Ask a finished Run a question
+
+```console
+$ crisol run --continue crisol/9f496a56 --extract "Reply with one <output> block." --json
+```
+
+`--extract` sends a Continuation's turn without its Gates: nothing runs the Gates, no iteration is
+spent and a Stop line is not read. The request reaches the agent bare, without the Preamble. The Run
+result keeps the `status`, `reason`, `gates` and `iterations` of the round before, and its
+`finalMessage` is the agent's reply, so a script reads it from `--json`. If the turn fails, those
+fields still stand and the failure is the exit code
+([ADR 0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md)).
 
 ### Network
 
@@ -826,6 +840,8 @@ Crisol uses a small, strict vocabulary: **Run**, **Task**, **Sandbox**, **Clone*
 - [0039](docs/adr/0039-fetch-back-moves-the-branch-only-from-where-the-round-began.md): Fetch-back fetches the Clone's objects, then moves the host branch with `git update-ref` against the sha the round began from, recorded in the Run lock as `roundStart` for `recover`, so an amended or rebased branch comes back and a host branch moved meanwhile is refused; a fast-forward is always taken, and a checked-out branch is still refused (amends 0020 and 0023)
 - [0040](docs/adr/0040-a-run-reads-crisol-from-its-base-commit.md): every `.crisol/` declaration a Run reads (Gates, `env` secrets, the repo Allowlist level, `services.yml`, the Project-layer Dockerfile, repo `--prompt` templates) is read as its `baseSha` commits it, so a Run cut from another branch gets that branch's declarations and an uncommitted host edit changes nothing; a one-shot template must now be a user-level file (amends 0016); a branch that changes `.crisol/config.toml`, `Dockerfile` or `services.yml` carries a warning, since a Run cut from it reads them (amended 2026-11-24, twice: the warning's scan runs from the Run's own `baseSha` to the branch tip on every path that fetches the branch back, and a removed file gets its own wording)
 - [0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md): `--no-container` makes the host the Sandbox (processes in the Clone, a trimmed environment, teardown by process group) and reports `network: "open"`; it refuses a wall level, Services and any Adapter that needs a mount, session store or event sink, and is required on Linux, where the container path is unsupported
+- [0042](docs/adr/0042-the-agent-token-resolves-from-the-keychain-then-the-environment.md): an Adapter-declared Secret resolves from the Keychain on macOS, then from the host environment; elsewhere from the environment alone
+- [0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md): `--continue --extract` sends one turn with no Gate and no iteration, keeping the Run's verdict and returning the agent's reply as `finalMessage`
 
 ## Development
 

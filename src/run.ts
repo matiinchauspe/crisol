@@ -235,6 +235,11 @@ export interface RunOptions extends TaskInput {
   detached?: DetachedHandoff;
   /** `--continue`: the branch of a finished Run to take up again, with the Task as the new request. */
   continue?: string;
+  /**
+   * With `continue`: the one turn asks the agent for something to read, not for work, so no Gate
+   * runs, no iteration is spent, and the Run result keeps its status, Gates and iteration count.
+   */
+  extract?: boolean;
 }
 
 export interface DetachedHandoff {
@@ -571,6 +576,7 @@ interface ContinuedRun {
   adapterName?: string;
   model?: string;
   roundStart: string | null;
+  result: RunResult;
 }
 
 function readKeptGates(id: string, home: string): readonly string[] | undefined {
@@ -676,6 +682,7 @@ function findContinuedRun(hostRepoPath: string, home: string, branch: string): C
     adapterName: ownerResult.adapter,
     model: ownerResult.model,
     roundStart,
+    result: ownerResult,
   };
 }
 
@@ -764,6 +771,9 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const identity = readIdentity(hostRepoPath);
   const instructions = readInstructions(home);
 
+  if (options.extract === true && options.continue === undefined) {
+    throw new Error("An extraction turn goes to a Run that already ran; it needs `continue` to name that Run's branch.");
+  }
   const continued = options.continue !== undefined ? findContinuedRun(hostRepoPath, home, options.continue) : undefined;
   let baseRef: string;
   let baseSha: string;
@@ -821,9 +831,14 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const adapter = resolveAdapter(options.adapter, continued, options.adapterByName, options.onAdapterInherited);
   let prompt = savedPrompt ?? "";
   if (resolved !== undefined) {
-    const preamble = adapter.preamble?.(gates) ?? defaultPreamble(gates);
-    assertPreambleNamesGates(preamble, gates);
-    prompt = buildPrompt(preamble, resolved);
+    // The Preamble promises Gates and a commit-and-stop routine, none of which an extraction turn has.
+    if (options.extract === true) {
+      prompt = buildPrompt(undefined, resolved);
+    } else {
+      const preamble = adapter.preamble?.(gates) ?? defaultPreamble(gates);
+      assertPreambleNamesGates(preamble, gates);
+      prompt = buildPrompt(preamble, resolved);
+    }
   }
   const preStart = adapter.declarePreStart(projectLayer.tag);
   if (noContainer) assertHostCanRun(adapter, preStart);
@@ -1168,6 +1183,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       `slot=${slot.index}/${maxParallel}`,
   );
 
+  const extracting = continued !== undefined && options.extract === true;
   let iterations = 0;
   let status: RunStatus = "unverified";
   let reason: string | undefined;
@@ -1212,6 +1228,22 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   const untilStopped = <T>(step: Promise<T>, clock: WallClock): Promise<T> =>
     Promise.race([step, interruption.rejected, clock.reached]);
 
+  // No Gate ever judged what an extraction turn commits, and the branch tip is what a caller treats as verified.
+  const discardExtractionCommits = async (box: Sandbox, tipBefore: string): Promise<void> => {
+    const tip = (await box.exec(["git", "rev-parse", "HEAD"])).stdout.trim();
+    if (tipBefore === "" || tip === tipBefore) return;
+    const reset = await box.exec(["git", "reset", "--hard", "--quiet", tipBefore]);
+    if (reset.exitCode !== 0) {
+      throw new Error(`The extraction turn moved the branch and it could not be put back: ${reset.stderr.trim() || reset.stdout.trim()}`);
+    }
+    const warning =
+      `The extraction turn committed work (${tipBefore.slice(0, 7)}..${tip.slice(0, 7)}); it ran no Gate, so ` +
+      `the commits were discarded and ${branch} stays at ${tipBefore.slice(0, 7)}.`;
+    appendLog(logPath, warning);
+    warnings.push(warning);
+    options.onWarning?.(warning);
+  };
+
   // Cleared before the await: a throw here leaves no message, not the prior turn's.
   const runTurn = async (turn: Promise<string | void>, clock: WallClock): Promise<void> => {
     finalMessage = undefined;
@@ -1221,11 +1253,16 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   };
 
   const converge = async (ctx: AdapterContext, clock: WallClock): Promise<void> => {
+    const tipBefore = extracting ? (await ctx.sandbox.exec(["git", "rev-parse", "HEAD"])).stdout.trim() : "";
     await runTurn(
       continued !== undefined ? adapter.continueSession!(ctx, continued.sessionId, prompt) : adapter.launch(ctx),
       clock,
     );
     iterations = 1;
+    if (extracting) {
+      await discardExtractionCommits(ctx.sandbox, tipBefore);
+      return;
+    }
 
     while (true) {
       const completed = await adapter.reportCompletion(ctx);
@@ -1425,7 +1462,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       }
 
       // Before the agent launches, so a broken install fails the Run with `iterations: 0`.
-      if (packageManager !== undefined) {
+      if (packageManager !== undefined && !extracting) {
         appendLog(logPath, `installing dependencies with ${packageManager}`);
         await untilStopped(installDependencies(sandbox, packageManager), clock);
         appendLog(logPath, `dependencies installed with ${packageManager}`);
@@ -1570,16 +1607,18 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         reason = `error: ${errorMessage(primaryError)}`;
       }
     }
+    // A failed extraction turn doesn't fail the Run: the failure reaches the caller as the error.
+    const verdict = extracting ? continued.result : { status, reason, iterations, gates: gateResults };
     const result: RunResult = {
       run: id,
       branch,
       base,
-      status,
-      ...(reason !== undefined ? { reason } : {}),
+      status: verdict.status,
+      ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}),
       ...(adapter.name !== undefined ? { adapter: adapter.name } : {}),
       ...(model !== undefined ? { model } : {}),
-      iterations,
-      gates: gateResults,
+      iterations: verdict.iterations,
+      gates: verdict.gates,
       network: networkMode,
       blocked,
       ...(networkMode === "learn" ? { reached } : {}),

@@ -184,8 +184,8 @@ export function assertPreambleNamesGates(preamble: string, gates: readonly strin
 }
 
 /** Tags, not Markdown headings, because a Task or a reference file brings headings of its own. */
-export function buildPrompt(preamble: string, resolved: ResolvedTask): string {
-  const sections = [preamble, `<task>\n${resolved.task.trim()}\n</task>`];
+export function buildPrompt(preamble: string | undefined, resolved: ResolvedTask): string {
+  const sections = [...(preamble !== undefined ? [preamble] : []), `<task>\n${resolved.task.trim()}\n</task>`];
   if (resolved.context.length > 0) {
     sections.push("Reference material for the Task follows. It informs the Task; it is not part of it.");
     for (const file of resolved.context) {

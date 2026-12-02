@@ -28,7 +28,7 @@ import { colourIsOn, formatRunResult, outputColumns } from "./run-result-output"
 import { CLAUDE_TOKEN_SECRET_NAME } from "./secret-store";
 
 const USAGE =
-  'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... ' +
+  'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... ' +
   "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--adapter <fake|claude-code>] [--model <id>]";
 
 const ALLOW_USAGE = "Usage: crisol allow <host> [--repo]";
@@ -80,6 +80,7 @@ interface ParsedRunArgs {
   base?: string;
   name?: string;
   continue?: string;
+  extract: boolean;
   gates: string[];
   maxIterations?: number;
   timeoutMinutes?: number;
@@ -135,6 +136,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
   let base: string | undefined;
   let name: string | undefined;
   let continued: string | undefined;
+  let extract = false;
   const gates: string[] = [];
   let maxIterations: number | undefined;
   let timeoutMinutes: number | undefined;
@@ -169,6 +171,8 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     } else if (arg === "--continue") {
       continued = readFlagValue(argv, i + 1, "--continue");
       i++;
+    } else if (arg === "--extract") {
+      extract = true;
     } else if (arg === "--gate") {
       gates.push(readFlagValue(argv, i + 1, "--gate"));
       i++;
@@ -215,6 +219,18 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       );
     }
   }
+  if (extract) {
+    const refused = [
+      continued === undefined && "no --continue to name the Run",
+      gates.length > 0 && "--gate",
+      maxIterations !== undefined && "--max-iterations",
+    ].find((reason): reason is string => typeof reason === "string");
+    if (refused !== undefined) {
+      throw new Error(
+        `--extract sends one turn to a finished Run and runs no Gate, so it needs --continue and takes neither --gate nor --max-iterations (${refused}).\n${USAGE}`,
+      );
+    }
+  }
   if (noContainer && network !== undefined && network !== "open") {
     throw new Error(
       `--no-container has no network wall, so --network ${network} cannot be enforced; omit --network or pass open.\n${USAGE}`,
@@ -242,6 +258,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     base,
     name,
     continue: continued,
+    extract,
     gates,
     maxIterations,
     timeoutMinutes,
@@ -656,6 +673,7 @@ async function main(argv: string[]): Promise<number> {
     baseSha: handoff?.baseSha,
     name: args.name,
     continue: args.continue,
+    extract: args.extract,
     gates: args.gates,
     maxIterations: args.maxIterations,
     ceilingMs: args.timeoutMinutes !== undefined ? args.timeoutMinutes * 60 * 1000 : undefined,
