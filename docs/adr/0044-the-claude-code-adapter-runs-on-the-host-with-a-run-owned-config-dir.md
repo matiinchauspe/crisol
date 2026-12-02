@@ -51,3 +51,16 @@ not decided.
 That a real `claude` honours `CLAUDE_CONFIG_DIR` for `projects/` and resumes from it is taken from
 its documented behaviour, and the suite exercises it with a stub only. A live check by a human on a
 runner is owed, as ADR 0020 owed one for the container path.
+
+### Amended 2026-12-02: what the token rule keeps from the agent
+
+"The rest of a CI job's secrets never reach the agent" holds only for the agent's environment.
+`claude` runs as the runner's user with the runner's real `HOME`, so it and every command it runs
+can read that user's files, the host repo's `.git/config` among them, and the environment of
+that user's other processes (ADR 0041, amended 2026-12-02). "Nothing is written to the user's
+`~/.claude`" holds for what Crisol writes; the agent can write anywhere its user can.
+
+What keeps a job's credentials from the agent is the job itself: a checkout with
+`persist-credentials: false`, and an agent step whose env holds only `CLAUDE_CODE_OAUTH_TOKEN`.
+Crisol's part is smaller: it passes that one token name, and its Clone has no `origin` pointing
+back at the host repo.

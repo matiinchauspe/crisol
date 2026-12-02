@@ -135,7 +135,7 @@ full name is how you tell it you trust this one. A plain `brew install crisol` f
 ## Usage
 
 ```
-crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>] [--model <id>]
+crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open> | --no-container] [--adapter <fake|claude-code>] [--model <id>]
 crisol allow <host> [--repo]
 crisol status
 crisol logs <run>
@@ -154,11 +154,12 @@ crisol --version
 | `--base <ref>` | your current `HEAD` | Branch, tag or sha to cut the Run's branch from. It must be reachable from a local branch, a tag or `HEAD`, because that is all the Clone receives. To use `origin/main`, check it out or fast-forward a local branch onto it first. |
 | `--name <branch>` | `crisol/<id>` | The branch name the Run leaves in your repo. Refused before anything happens if it clashes with an existing branch, a tag, or a branch path (for example `feat` vs `feat/x`). Only with a single Task. |
 | `--continue <branch>` | none | Takes up again the finished Run whose own Clone still holds this branch, with the Task as the new request. Not with `--name`, `--base`, `--detach` or several Tasks. See [Continue a Run](#continue-a-run). |
-| `--extract` | off | With `--continue`: sends the request as one turn that runs no Gate and spends no iteration; the Run result keeps its `status`, `gates` and `iterations`, and `finalMessage` is the agent's reply. See [Ask a finished Run a question](#ask-a-finished-run-a-question). Not without `--continue`, nor with `--gate` or `--max-iterations`. |
+| `--extract` | off | With `--continue`: sends the request as one turn that runs no Gate, spends no iteration and never moves the branch; the Run result keeps its `status`, `gates` and `iterations` unless the turn fails, and `finalMessage` is the agent's reply. See [Ask a finished Run a question](#ask-a-finished-run-a-question). Not without `--continue`, nor with `--gate` or `--max-iterations`. |
 | `--gate <cmd>` | none | A command whose exit code decides whether the work is right. Repeatable. Any `--gate` replaces your repo's own `.crisol/config.toml` Gates entirely — it never merges with them. |
 | `--max-iterations <n>` | `5` | Overrides how many Gate-fail-then-resume attempts this Run gets before `not-converged`. Must be a positive integer. |
 | `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive integer. |
 | `--network <allowlist\|learn\|open>` | `allowlist` | `learn` lets the Run reach any host and records which; `open` drops the wall. See [Network](#network). |
+| `--no-container` | off; on `--continue`, the Run's own | Runs the agent and the Gates as processes of this host, with no container and no wall; required on Linux. Not with `--network allowlist` or `learn`. See [No container](#no-container). |
 | `--adapter <fake\|claude-code>` | `claude-code`; on `--continue`, the Run's own recorded Adapter | Which Adapter runs the Task. `claude-code` runs Claude Code (`crisol auth` first — see [Credentials](#credentials)); `fake` is the suite's own scripted stand-in, which does no work. See [Continue a Run](#continue-a-run) for how a Continuation matches it. |
 | `--model <id>` | the agent CLI's own default | The model the agent works with, passed to the Adapter on every turn (for `claude-code`, as `claude --model <id>`) and kept as `model` in the Run result. On `--continue`, the Run's recorded model unless this names another. |
 | `--json` | off | Print the Run result as JSON instead of the block a person reads — one JSON line per Run when there are several Tasks. |
@@ -356,8 +357,11 @@ $ crisol run --continue crisol/9f496a56 --extract "Reply with one <output> block
 `--extract` sends a Continuation's turn without its Gates: nothing runs the Gates, no iteration is
 spent and a Stop line is not read. The request reaches the agent bare, without the Preamble. The Run
 result keeps the `status`, `reason`, `gates` and `iterations` of the round before, and its
-`finalMessage` is the agent's reply, so a script reads it from `--json`. If the turn fails, those
-fields still stand and the failure is the exit code
+`finalMessage` is the agent's reply, so a script reads it from `--json`.
+
+The branch never moves: whatever the turn commits is discarded, with a warning, and nothing is
+fetched back. A turn that fails, hits the ceiling, is interrupted or meets a provider failure
+reports that instead: `status` is `not-converged` with its `reason`, and the exit code is 1
 ([ADR 0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md)).
 
 ### Network
@@ -452,7 +456,15 @@ result is printed; `reached` is in it.
 processes of this host, in the Run's Clone, and `network` reads `"open"`
 ([ADR 0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md)). It is how Crisol
 runs on Linux, and on a CI runner, which needs no Docker. Use it only on a host you throw away:
-nothing but the Clone stands between the agent and the rest of the machine.
+nothing but the Clone stands between the agent and the rest of the machine. A `--continue` of such
+a Run stays on the host without the flag; the Run result records it as `noContainer: true`.
+
+The agent runs as your user, with your real `HOME`, so it reads every file you can, your repo's own
+`.git/config` among them, and the environment of your other processes. Crisol only keeps its own
+environment trimmed: `PATH`, `HOME`, the locale, `CI` and the variables that point a toolchain at
+its home (ADR 0041 lists them), plus the secrets the Run declares. The Clone has no `origin`, and
+Fetch-back reads it by path. On a CI runner, protect the job's credentials in the job: check out
+with `persist-credentials: false`, and give the agent's step only the agent's token.
 
 It refuses `--network allowlist` and `--network learn`, a repo that declares Services, and an
 Adapter that needs a mount or an event sink inside the Sandbox. The Claude Code Adapter runs with
@@ -714,7 +726,8 @@ The fields are only ever added within 0.x, never renamed or removed:
 
 `adapter` names which Adapter made this round — see [Continue a Run](#continue-a-run) for how a
 Continuation matches it. `model` is there only when `--model` named one, on this round or an
-earlier round it continues.
+earlier round it continues. `noContainer` is there, as `true`, only when the Run used the host as
+its Sandbox.
 `status` is `verified` once every declared Gate is green, `not-converged` (with
 `reason: "ceiling"`) if it never gets there within the ceiling (5 iterations or 60 minutes by
 default — see [The ceiling](#the-ceiling)), and `unverified` when no Gate is declared anywhere —
@@ -859,8 +872,8 @@ bun run build:linux    # dist/crisol-linux-x64
 
 To run from source instead of a binary: `bun /path/to/crisol/src/cli.ts run …`.
 
-On Linux only the suites that need no container run, such as `test/no-container.test.ts`; the rest
-drive a Docker engine that Crisol does not support there.
+On Linux, `.github/workflows/linux.yml` runs every suite except the ones that need a container
+runtime, which it names; those drive a Docker engine that Crisol does not support there.
 
 The tests drive real `git` and real Docker against throwaway repos and a throwaway `CRISOL_HOME`.
 The suite names `--adapter fake`, the scripted stand-in, on every Run it starts through the CLI
