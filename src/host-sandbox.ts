@@ -1,11 +1,39 @@
 import type { ExecResult, Sandbox, StopResult } from "./docker";
 
 /**
+ * Where a host's toolchains live. On a CI runner they sit under paths only these name, so a Gate
+ * that cannot read them fails for want of a compiler, not for the work. None of them holds a
+ * credential.
+ */
+export const TOOLCHAIN_HOST_ENV: readonly string[] = [
+  "CI",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "GOROOT",
+  "GOPATH",
+  "GOMODCACHE",
+  "GOCACHE",
+  "JAVA_HOME",
+  "ANDROID_HOME",
+  "ANDROID_SDK_ROOT",
+  "NVM_DIR",
+  "BUN_INSTALL",
+  "PNPM_HOME",
+  "DENO_DIR",
+  "PYENV_ROOT",
+  "PIPX_HOME",
+  "GEM_HOME",
+];
+
+/**
  * What a tool needs to run at all. The rest of the host's environment stays out of the agent's
  * reach, as it does in a container: a CI runner's job env can hold credentials the agent must
  * never see.
  */
-const PASSED_HOST_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ"];
+const PASSED_HOST_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", ...TOOLCHAIN_HOST_ENV];
 
 /** How long output may still arrive after a command exits; a child it left holding the pipe never closes it. */
 const DRAIN_AFTER_EXIT_MS = 200;

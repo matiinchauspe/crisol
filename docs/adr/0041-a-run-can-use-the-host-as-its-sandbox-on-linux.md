@@ -56,3 +56,35 @@ a separate decision. Until it is made, a Linux host is supported only through th
 - **Mapping the Adapter's mounts onto host paths.** The Claude Code Adapter's session store lives
   at a path inside the image; a host path is a different contract, to design when that Adapter runs
   here.
+
+### Amended 2026-12-02: what the host Sandbox really keeps
+
+The list under "What the host Sandbox does keep" claims more isolation than the mode gives. A
+review of the host path found the gaps, and this is what holds now:
+
+- **The agent reads what its user reads.** It runs with the uid that started Crisol and that
+  user's real `HOME`. That covers the host repo's own `.git/config`, where a CI checkout keeps its
+  `extraheader` token unless the job checks out with `persist-credentials: false`. It also covers
+  `/proc/<pid>/environ` of that user's other processes, the runner's included. The trimmed
+  environment keeps a job's variables out of the agent's own environment, and nothing more. On a
+  runner, what protects the job's credentials is the job: `persist-credentials: false`, and an
+  agent step whose env holds only the agent's token. Crisol does not.
+- **The Clone has no `origin`.** `cloneLocal` leaves `origin` set to `file://<host repo>`, which
+  points every git command in the Clone at the host repo. A host-mode Run removes it before the
+  Sandbox starts. Fetch-back reads the Clone by path and never used it. Removing it takes away
+  the pointer but not the access, since the host repo is still readable by path.
+- **`HOME` stays the real one.** A throwaway `HOME` was rejected because a runner's toolchains
+  live under it (`~/.cargo`, `~/.nvm`, `~/.bun`). A Gate that cannot find them would fail for the
+  host's reasons, not the work's.
+- **The toolchain's variables come through.** Besides `PATH`, `HOME` and the locale, the host
+  Sandbox passes each of these when the host has it set: `CI`, `XDG_CONFIG_HOME`,
+  `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `GOROOT`, `GOPATH`,
+  `GOMODCACHE`, `GOCACHE`, `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `NVM_DIR`,
+  `BUN_INSTALL`, `PNPM_HOME`, `DENO_DIR`, `PYENV_ROOT`, `PIPX_HOME` and `GEM_HOME`. Each one names
+  a directory or a flag, and none holds a credential.
+- **Teardown reaches what a command left behind.** A command's process group outlives the
+  command, as what a `docker exec` started outlives it in a container, and `stop` kills every
+  group. `exec` returns when the command exits, even while a child it left in the background
+  still holds its output. A process that starts its own session still escapes.
+- **The mode is the Run's.** The Run result records `noContainer: true`, and a `--continue` of
+  that Run stays on the host without the flag.

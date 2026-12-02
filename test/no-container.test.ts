@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Adapter } from "../src/adapter";
-import { startHostSandbox } from "../src/host-sandbox";
+import { TOOLCHAIN_HOST_ENV, startHostSandbox } from "../src/host-sandbox";
 import { run } from "../src/run";
 import { createTempHome } from "./support/crisolHome";
 import { commitFiles, createFixtureRepo } from "./support/fixtureRepo";
@@ -218,6 +218,48 @@ describe("the host Sandbox", () => {
     await sandbox.stop();
     await waitUntil(() => !isAlive(child));
     expect(isAlive(child)).toBe(false);
+  });
+
+  test("passes CI and every toolchain home variable the host has set", async () => {
+    // Its own copy, so the list changes only on purpose.
+    const named = [
+      "CI",
+      "XDG_CONFIG_HOME",
+      "XDG_CACHE_HOME",
+      "XDG_DATA_HOME",
+      "CARGO_HOME",
+      "RUSTUP_HOME",
+      "GOROOT",
+      "GOPATH",
+      "GOMODCACHE",
+      "GOCACHE",
+      "JAVA_HOME",
+      "ANDROID_HOME",
+      "ANDROID_SDK_ROOT",
+      "NVM_DIR",
+      "BUN_INSTALL",
+      "PNPM_HOME",
+      "DENO_DIR",
+      "PYENV_ROOT",
+      "PIPX_HOME",
+      "GEM_HOME",
+    ];
+    expect([...TOOLCHAIN_HOST_ENV]).toEqual(named);
+    const adr = readFileSync(path.join(import.meta.dir, "..", "docs", "adr", "0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md"), "utf8");
+    for (const name of named) expect(adr).toContain(`\`${name}\``);
+
+    const saved = Object.fromEntries(named.map((name) => [name, process.env[name]]));
+    try {
+      for (const name of named) process.env[name] = `value-of-${name}`;
+      const sandbox = startHostSandbox({ cwd: tmpdir(), env: {} });
+      const seen = await sandbox.exec(["env"]);
+      for (const name of named) expect(seen.stdout).toContain(`${name}=value-of-${name}\n`);
+    } finally {
+      for (const name of named) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
   });
 });
 
