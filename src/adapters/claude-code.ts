@@ -1,5 +1,6 @@
 import { ProviderFailureError, type Adapter, type AdapterContext, type PreStartDeclaration } from "../adapter";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { assertInstallableBase, contentHash, ensureImageFromDockerfile, installPackagesStep, type ExecResult } from "../docker";
 import { CLAUDE_TOKEN_SECRET_NAME } from "../secret-store";
 import {
@@ -50,6 +51,9 @@ const AGENT_USER = "agent";
 const AGENT_UID = 1000;
 const AGENT_HOME = "/home/agent";
 const AGENT_TENAZA_HOME = `${AGENT_HOME}/.tenaza`;
+
+/** Without `USE_BUILTIN_RIPGREP`: that works around an Alpine image, and a host has its own libc. */
+const HOST_AGENT_SETTINGS = { attribution: AGENT_SETTINGS.attribution };
 
 const TENAZA_HOOK = { type: "command", command: "tenaza hook claude" };
 
@@ -282,7 +286,8 @@ export class ClaudeCodeAdapter implements Adapter {
     this.tenazaHome = options.tenazaHome ?? hostTenazaHome();
   }
 
-  declarePreStart(projectImage: string): PreStartDeclaration {
+  declarePreStart(projectImage: string, host = false): PreStartDeclaration {
+    if (host) return this.declareForHost();
     const claudeCodeVersion = this.hostVersion();
     this.tenaza = existsSync(this.tenazaHome);
     const tenaza = this.tenaza ? TENAZA_RELEASE : undefined;
@@ -301,6 +306,41 @@ export class ClaudeCodeAdapter implements Adapter {
           }
         : { unguarded: `no Tenaza home at ${this.tenazaHome}` }),
     };
+  }
+
+  /**
+   * Tenaza's hooks, mounts and event sink live in the Agent layer and its mounts, so a host with
+   * Tenaza is refused rather than run unguarded unasked.
+   */
+  private declareForHost(): PreStartDeclaration {
+    if (existsSync(this.tenazaHome)) {
+      throw new Error(
+        `Tenaza is on (${this.tenazaHome} exists), and its hooks and event sink run only inside a container, ` +
+          "so --no-container cannot run with it. Drop --no-container, or point TENAZA_HOME at a path that does not exist.",
+      );
+    }
+    if (!this.binaryOnHost()) {
+      throw new Error(
+        `\`${this.binary}\` was not found on this host's PATH. --no-container runs the host's own Claude Code, so install it first.`,
+      );
+    }
+    return { envNames: [CLAUDE_TOKEN_SECRET_NAME], mounts: [], unguarded: "--no-container runs the agent without Tenaza" };
+  }
+
+  private binaryOnHost(): boolean {
+    if (this.binary.includes("/")) return existsSync(path.resolve(this.binary));
+    return Bun.which(this.binary, { PATH: process.env.PATH ?? "" }) !== null;
+  }
+
+  /**
+   * `CLAUDE_CONFIG_DIR` moves `projects/` (where `--resume` finds a session by working directory)
+   * and `settings.json` together, so the Run keeps its sessions and the attribution settings of
+   * the image without touching the user's own `~/.claude`.
+   */
+  hostSessionEnv(hostStore: string): Record<string, string> {
+    mkdirSync(hostStore, { recursive: true });
+    writeFileSync(path.join(hostStore, "settings.json"), JSON.stringify(HOST_AGENT_SETTINGS));
+    return { CLAUDE_CONFIG_DIR: hostStore };
   }
 
   async launch(ctx: AdapterContext): Promise<string | void> {

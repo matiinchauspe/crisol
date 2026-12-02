@@ -710,7 +710,7 @@ function assertAdapterContinues(adapter: Adapter, continued: ContinuedRun): void
 function assertHostCanRun(adapter: Adapter, preStart: PreStartDeclaration): void {
   const needs = [
     preStart.mounts.length > 0 && "mounts",
-    adapter.sessionStore !== undefined && "a session store",
+    adapter.sessionStore !== undefined && adapter.hostSessionEnv === undefined && "a session store",
     preStart.eventSink !== undefined && "an event sink",
   ].filter((need): need is string => typeof need === "string");
   if (needs.length === 0) return;
@@ -840,7 +840,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
       prompt = buildPrompt(preamble, resolved);
     }
   }
-  const preStart = adapter.declarePreStart(projectLayer.tag);
+  const preStart = adapter.declarePreStart(projectLayer.tag, noContainer);
   if (noContainer) assertHostCanRun(adapter, preStart);
   const secretStore = options.secretStore ?? defaultSecretStore();
   const adapterSecretValues = resolveAdapterSecretValues(secretStore, preStart.envNames);
@@ -1398,9 +1398,14 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throwIfStopped(clock);
 
       const sessionMounts: MountSpec[] = [];
+      let hostSessionEnv: Record<string, string> = {};
       if (adapter.sessionStore !== undefined) {
         mkdirSync(runSessionStorePath(id, home), { recursive: true });
-        sessionMounts.push({ hostPath: runSessionStorePath(id, home), containerPath: adapter.sessionStore, mode: "rw" });
+        if (noContainer) {
+          hostSessionEnv = adapter.hostSessionEnv?.(runSessionStorePath(id, home)) ?? {};
+        } else {
+          sessionMounts.push({ hostPath: runSessionStorePath(id, home), containerPath: adapter.sessionStore, mode: "rw" });
+        }
       }
       if (preStart.eventSink !== undefined) {
         mkdirSync(runTenazaSinkPath(id, home), { recursive: true });
@@ -1413,6 +1418,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         GIT_COMMITTER_NAME: identity.name,
         GIT_COMMITTER_EMAIL: identity.email,
         ...wall?.proxyEnv,
+        ...hostSessionEnv,
       };
       if (noContainer) {
         sandbox = startHostSandbox({ cwd: clonePath, env: sandboxEnv, secretEnvNames, secretEnv: adapterSecretValues });

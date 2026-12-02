@@ -455,8 +455,10 @@ runs on Linux, and on a CI runner, which needs no Docker. Use it only on a host 
 nothing but the Clone stands between the agent and the rest of the machine.
 
 It refuses `--network allowlist` and `--network learn`, a repo that declares Services, and an
-Adapter that needs a mount, a session store or an event sink inside the Sandbox, which today is
-every Adapter but `fake`.
+Adapter that needs a mount or an event sink inside the Sandbox. The Claude Code Adapter runs with
+the host's own `claude` on `PATH`, keeping its sessions in the Run's dir
+([ADR 0044](docs/adr/0044-the-claude-code-adapter-runs-on-the-host-with-a-run-owned-config-dir.md));
+it is refused when Tenaza is on, since Tenaza's hooks run only in a container.
 
 > [!WARNING]
 > `--network learn` (through its proxy) and `--network open` filter nothing, on any port. The agent can reach the Docker
@@ -842,6 +844,7 @@ Crisol uses a small, strict vocabulary: **Run**, **Task**, **Sandbox**, **Clone*
 - [0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md): `--no-container` makes the host the Sandbox (processes in the Clone, a trimmed environment, teardown by process group) and reports `network: "open"`; it refuses a wall level, Services and any Adapter that needs a mount, session store or event sink, and is required on Linux, where the container path is unsupported
 - [0042](docs/adr/0042-the-agent-token-resolves-from-the-keychain-then-the-environment.md): an Adapter-declared Secret resolves from the Keychain on macOS, then from the host environment; elsewhere from the environment alone
 - [0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md): `--continue --extract` sends one turn with no Gate and no iteration, keeping the Run's verdict and returning the agent's reply as `finalMessage`
+- [0044](docs/adr/0044-the-claude-code-adapter-runs-on-the-host-with-a-run-owned-config-dir.md): under `--no-container` the Claude Code Adapter runs the host's `claude`, keeps its sessions in the Run's `sessions/` through `CLAUDE_CONFIG_DIR`, and is refused before a Clone when `claude` is not on `PATH` or Tenaza is on (extends 0041)
 
 ## Development
 
