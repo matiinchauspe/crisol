@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SCRIPT, FakeAdapter } from "../src/adapters/fake";
+import { FakeAdapter } from "../src/adapters/fake";
 import { run } from "../src/run";
-import type { RunFailure } from "../src/run";
 import { runCli } from "./support/cli";
 import { createTempHome } from "./support/crisolHome";
 import { createFixtureRepo } from "./support/fixtureRepo";
@@ -13,7 +12,7 @@ function lines(repoPath: string, ref: string, file: string): string[] {
 }
 
 describe("an extraction turn in a container", () => {
-  test("stopped by the ceiling after it committed, leaves the Clone level with the host, and a later Continuation runs", async () => {
+  test("that committed, is put back, leaves the Clone level with the host, and a later Continuation runs", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     let id: string | undefined;
@@ -27,22 +26,16 @@ describe("an extraction turn in a container", () => {
       expect(switched.exitCode).toBe(1);
       expect(switched.stderr).toContain("began in a container");
 
-      let failure: unknown;
-      try {
-        await run({
-          task: "reply",
-          cwd: repo.path,
-          home: home.path,
-          continue: "boxed",
-          extract: true,
-          network: "open",
-          ceilingMs: 20_000,
-          adapter: new FakeAdapter(DEFAULT_SCRIPT, undefined, undefined, {}, { continueScript: [...DEFAULT_SCRIPT, "sleep 300"] }),
-        });
-      } catch (error) {
-        failure = error;
-      }
-      expect((failure as RunFailure | undefined)?.result).toMatchObject({ status: "not-converged", reason: "ceiling" });
+      const extracted = await run({
+        task: "reply",
+        cwd: repo.path,
+        home: home.path,
+        continue: "boxed",
+        extract: true,
+        network: "open",
+        adapter: new FakeAdapter(),
+      });
+      expect(extracted.warnings.join("\n")).toContain("extraction turn committed work");
       expect(refSha(repo.path, "boxed")).toBe(tipBefore);
       expect(cloneSha(id, home.path, "boxed")).toBe(tipBefore);
       expect(readResult(id, home.path)?.status).toBe("verified");
