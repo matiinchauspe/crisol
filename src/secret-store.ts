@@ -1,6 +1,7 @@
+import { currentPlatform } from "./platform";
+
 /**
- * The only seam between Crisol and the macOS Keychain — `run.ts` and `crisol auth` never
- * call `security` directly, so a test can substitute an in-memory store instead of
+ * The one seam to wherever a Secret lives, so a test can substitute an in-memory store instead of
  * touching the real login Keychain.
  */
 export interface SecretStore {
@@ -70,7 +71,6 @@ export function buildKeychainGetArgs(name: string, keychainPath?: string): strin
   return keychainPath ? [...args, keychainPath] : args;
 }
 
-/** v1's only `SecretStore` — real callers get this by default; tests always inject a fake instead. */
 export class KeychainSecretStore implements SecretStore {
   get(name: string): string | undefined {
     const result = run(buildKeychainGetArgs(name));
@@ -88,4 +88,50 @@ export class KeychainSecretStore implements SecretStore {
       throw new Error(`Could not store "${name}" in the macOS Keychain: ${result.stderr.trim()}`);
     }
   }
+}
+
+/**
+ * Reads the host's own environment, for a host with no Keychain such as a CI runner. Read-only:
+ * only a human at a Keychain has a place to put a value, so `crisol auth` has no business here.
+ */
+export class EnvSecretStore implements SecretStore {
+  constructor(private readonly env: Record<string, string | undefined> = process.env) {}
+
+  get(name: string): string | undefined {
+    // An empty value is a CI secret that was never set, not a token.
+    const value = this.env[name];
+    return value === undefined || value === "" ? undefined : value;
+  }
+
+  set(name: string, _value: string): never {
+    throw new Error(`Could not store "${name}": the environment store is read-only; export it in the host environment.`);
+  }
+}
+
+export class ChainedSecretStore implements SecretStore {
+  private readonly stores: readonly SecretStore[];
+
+  constructor(private readonly writeTo: SecretStore, ...rest: readonly SecretStore[]) {
+    this.stores = [writeTo, ...rest];
+  }
+
+  get(name: string): string | undefined {
+    for (const store of this.stores) {
+      const value = store.get(name);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  }
+
+  set(name: string, value: string): void {
+    this.writeTo.set(name, value);
+  }
+}
+
+/**
+ * A Keychain entry outranks the environment so a macOS run behaves as it always did. Off macOS
+ * there is no `security` binary to spawn, so the environment is the only store.
+ */
+export function defaultSecretStore(platform: string = currentPlatform()): SecretStore {
+  return platform === "darwin" ? new ChainedSecretStore(new KeychainSecretStore(), new EnvSecretStore()) : new EnvSecretStore();
 }

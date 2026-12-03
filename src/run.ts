@@ -18,11 +18,13 @@ import {
   startSandbox,
 } from "./docker";
 import type { MountSpec, Sandbox } from "./docker";
+import { startHostSandbox } from "./host-sandbox";
 import { addTrackedSize, runDirSizeBytes } from "./gc";
 import { checkCommitted, formatGateFeedback, resolveGates, runGates, snapshotInstallDirt } from "./gates";
 import type { Gate, InstallDirt } from "./gates";
 import { createInternalNetwork, ensureProxyImage, removeNetworkByRunId, startNetworkWall } from "./network";
 import type { Blocked, NetworkMode, NetworkWall, WallPolicy } from "./network";
+import { assertContainerPlatform } from "./platform";
 import { readProjectDockerfile, resolveProjectLayer } from "./project-layer";
 import { readRepoServices, startServices } from "./services";
 import type { ServiceRuntime, ServiceSpec } from "./services";
@@ -40,16 +42,20 @@ import {
   hasPrefixCollision,
   isReachableFromClonedRefs,
   isValidBranchName,
+  putCloneBranchBack,
   readIdentity,
   resolveBaseSha,
   scanCommitsForWarnings,
   tagExists,
+  unsetOriginUrl,
 } from "./git";
 import type { GitIdentity } from "./git";
 import {
   crisolHome,
   runDir,
+  runCloneResetPath,
   runGatesPath,
+  runHostGroupsPath,
   runInstallDirtPath,
   runLockPath,
   runLogPath,
@@ -65,7 +71,7 @@ import {
 } from "./paths";
 import { readResult, runsNamingBranch } from "./runs";
 import type { BranchClaim } from "./runs";
-import { KeychainSecretStore } from "./secret-store";
+import { defaultSecretStore } from "./secret-store";
 import type { SecretStore } from "./secret-store";
 import { acquireSlot, adoptLock, tryLockRun } from "./slots";
 import type { HeldLock, Slot } from "./slots";
@@ -123,6 +129,10 @@ export interface RunResult {
   reason?: string;
   /** Which Adapter made this round. Absent for a Run that ended before resolving one, or whose Adapter has no name. */
   adapter?: string;
+  /** The model this round asked the Adapter for. Absent when none was named, so the agent CLI chose its default. */
+  model?: string;
+  /** Set when the Run used the host as its Sandbox; a Continuation keeps it. */
+  noContainer?: true;
   iterations: number;
   gates: Gate[];
   network: NetworkMode;
@@ -169,6 +179,9 @@ export interface RunLockRecord {
   base?: string;
   network?: NetworkMode;
   adapter?: string;
+  model?: string;
+  noContainer?: true;
+  extract?: true;
   /**
    * The host branch's sha when the round began, `null` if it did not exist. Fetch-back overwrites
    * only a branch still at it, or fast-forwards. Absent in a lock record that predates the field.
@@ -186,6 +199,7 @@ export interface RunOptions extends TaskInput {
   name?: string;
   home?: string;
   adapter?: Adapter;
+  model?: string;
   /** Test seam: forces a run-id collision. */
   generateRunId?: () => string;
   /** Test seam: a real `docker build` cannot be made to fail on demand. */
@@ -197,7 +211,12 @@ export interface RunOptions extends TaskInput {
   maxIterations?: number;
   ceilingMs?: number;
   network?: NetworkMode;
-  /** Defaults to the login Keychain, which a test must never touch. */
+  /**
+   * Runs the agent and the Gates as processes of this host, with no container and so no network
+   * wall: the Run result reports `network: "open"`, whatever `network` says.
+   */
+  noContainer?: boolean;
+  /** Defaults to the login Keychain then the host environment, which a test must never touch. */
   secretStore?: SecretStore;
   /** Called once if every Slot is taken and the Run starts waiting for one. */
   onSlotWait?: (maxParallel: number) => void;
@@ -224,6 +243,11 @@ export interface RunOptions extends TaskInput {
   detached?: DetachedHandoff;
   /** `--continue`: the branch of a finished Run to take up again, with the Task as the new request. */
   continue?: string;
+  /**
+   * With `continue`: the one turn asks the agent for something to read, not for work, so no Gate
+   * runs, no iteration is spent, and the Run result keeps its status, Gates and iteration count.
+   */
+  extract?: boolean;
 }
 
 export interface DetachedHandoff {
@@ -392,8 +416,8 @@ function resolveAdapterSecretValues(
   }
   if (missing.length > 0) {
     throw new Error(
-      `Secret${missing.length > 1 ? "s" : ""} not found in Crisol's Keychain entry: ` +
-        `${missing.join(", ")}. Run \`crisol auth\` first.`,
+      `Secret${missing.length > 1 ? "s" : ""} not found in the host environment or Crisol's Keychain entry: ` +
+        `${missing.join(", ")}. Export ${missing.length > 1 ? "them" : "it"}, or on macOS run \`crisol auth\` first.`,
     );
   }
   return values;
@@ -494,7 +518,12 @@ function letSignalsLand(): Promise<void> {
  * Removes the Sandbox, retrying by label when its handle fails or never came back. Never
  * throws; returns a warning when the container is still there.
  */
-async function tearDown(sandbox: Sandbox | undefined, id: string, logPath: string): Promise<string | undefined> {
+async function tearDown(
+  sandbox: Sandbox | undefined,
+  id: string,
+  logPath: string,
+  container: boolean,
+): Promise<string | undefined> {
   if (sandbox) {
     const stopped = await sandbox.stop();
     if (stopped.ok) {
@@ -503,6 +532,8 @@ async function tearDown(sandbox: Sandbox | undefined, id: string, logPath: strin
     }
     appendLog(logPath, `sandbox ${sandbox.containerId} FAILED to stop: ${stopped.stderr}; retrying by label`);
   }
+  // Nothing is labelled without a container, and the sweep would ask a Docker this host may not have.
+  if (!container) return undefined;
   const removed = await removeRunSandboxes(id);
   if (removed.ok) {
     if (removed.removed > 0) appendLog(logPath, `sandbox removed by label crisol.run=${id}`);
@@ -533,11 +564,15 @@ interface PreparedRun {
   preStart: PreStartDeclaration;
   adapterSecretValues: Record<string, string>;
   secretEnvNames: string[];
-  image: string;
+  image: string | undefined;
   proxyImage: string | undefined;
   allowlist: AllowlistEntry[];
   services: ServiceSpec[];
+  noContainer: boolean;
+  network: NetworkMode;
   continued?: ContinuedRun;
+  extract: boolean;
+  model: string | undefined;
 }
 
 interface ContinuedRun {
@@ -549,7 +584,10 @@ interface ContinuedRun {
   /** Absent for a Run that predates `gates.json`. */
   gates?: readonly string[];
   adapterName?: string;
+  model?: string;
+  noContainer: boolean;
   roundStart: string | null;
+  result: RunResult;
 }
 
 function readKeptGates(id: string, home: string): readonly string[] | undefined {
@@ -653,7 +691,10 @@ function findContinuedRun(hostRepoPath: string, home: string, branch: string): C
     sessionId,
     gates: readKeptGates(id, home),
     adapterName: ownerResult.adapter,
+    model: ownerResult.model,
+    noContainer: ownerResult.noContainer === true,
     roundStart,
+    result: ownerResult,
   };
 }
 
@@ -672,6 +713,23 @@ function assertAdapterContinues(adapter: Adapter, continued: ContinuedRun): void
     throw new Error(`This Adapter cannot continue a session, so branch "${continued.branch}" cannot be continued.`);
   }
   assertContinuableAdapterNamed(adapter);
+}
+
+/**
+ * A host Sandbox is the host's own filesystem, so an Adapter that needs a directory of the Run's
+ * mounted over a path inside the Sandbox has nowhere to put it. Refused before any Clone exists.
+ */
+function assertHostCanRun(adapter: Adapter, preStart: PreStartDeclaration): void {
+  const needs = [
+    preStart.mounts.length > 0 && "mounts",
+    adapter.sessionStore !== undefined && adapter.hostSessionEnv === undefined && "a session store",
+    preStart.eventSink !== undefined && "an event sink",
+  ].filter((need): need is string => typeof need === "string");
+  if (needs.length === 0) return;
+  throw new Error(
+    `The ${adapter.name ?? "given"} Adapter needs ${needs.join(" and ")} inside the Sandbox, which --no-container ` +
+      "cannot give it; only an Adapter that declares none, such as the fake Adapter, runs without a container.",
+  );
 }
 
 /** Called before any Sandbox starts, so every Adapter refusal here costs no Docker work. */
@@ -725,6 +783,9 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const identity = readIdentity(hostRepoPath);
   const instructions = readInstructions(home);
 
+  if (options.extract === true && options.continue === undefined) {
+    throw new Error("An extraction turn goes to a Run that already ran; it needs `continue` to name that Run's branch.");
+  }
   const continued = options.continue !== undefined ? findContinuedRun(hostRepoPath, home, options.continue) : undefined;
   let baseRef: string;
   let baseSha: string;
@@ -757,27 +818,54 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const repoSecretNames = readRepoSecretNames(hostRepoPath, baseSha);
   assertDeclaredSecretsPresent(repoSecretNames);
 
+  if (continued !== undefined && options.noContainer !== undefined && options.noContainer !== continued.noContainer) {
+    throw new Error(
+      `Branch "${continued.branch}" began ${continued.noContainer ? "on the host (--no-container)" : "in a container"}, and a Run ` +
+        `is continued in the mode it began in, so it cannot be continued ${continued.noContainer ? "in a container" : "with --no-container"}.`,
+    );
+  }
+  const noContainer = options.noContainer === true || continued?.noContainer === true;
+  if (noContainer && options.network !== undefined && options.network !== "open") {
+    throw new Error(`This Run has no container and so no network wall; --network ${options.network} cannot be enforced.`);
+  }
+  const network = networkOf(noContainer, options.network);
+
   // Only a wall enforces the levels, so only an allowlist Run reads them: a bad line in one fails
   // that Run now, and never breaks the learn or open escape hatches.
-  const allowlist = (options.network ?? "allowlist") === "allowlist" ? allowlistByLevel(home, readRepoLevelAtCommit(hostRepoPath, baseSha)) : [];
+  const allowlist = network === "allowlist" ? allowlistByLevel(home, readRepoLevelAtCommit(hostRepoPath, baseSha)) : [];
 
   // Validated before any side effect, like every other `.crisol/` declaration: a bad compose key
   // fails the Run here, before a Clone or a branch exists.
   const services = readRepoServices(hostRepoPath, baseSha);
+  if (noContainer && services.length > 0) {
+    throw new Error(
+      `This repo declares Services (${services.map((service) => service.name).join(", ")}), which run as containers; ` +
+        "it cannot run with --no-container.",
+    );
+  }
 
   const projectLayer = resolveProjectLayer(readProjectDockerfile(hostRepoPath, baseSha));
 
-  assertDockerReachable();
+  if (!noContainer) {
+    assertContainerPlatform();
+    assertDockerReachable();
+  }
 
   const adapter = resolveAdapter(options.adapter, continued, options.adapterByName, options.onAdapterInherited);
   let prompt = savedPrompt ?? "";
   if (resolved !== undefined) {
-    const preamble = adapter.preamble?.(gates) ?? defaultPreamble(gates);
-    assertPreambleNamesGates(preamble, gates);
-    prompt = buildPrompt(preamble, resolved);
+    // The Preamble promises Gates and a commit-and-stop routine, none of which an extraction turn has.
+    if (options.extract === true) {
+      prompt = buildPrompt(undefined, resolved);
+    } else {
+      const preamble = adapter.preamble?.(gates) ?? defaultPreamble(gates);
+      assertPreambleNamesGates(preamble, gates);
+      prompt = buildPrompt(preamble, resolved);
+    }
   }
-  const preStart = adapter.declarePreStart(projectLayer.tag);
-  const secretStore = options.secretStore ?? new KeychainSecretStore();
+  const preStart = adapter.declarePreStart(projectLayer.tag, noContainer);
+  if (noContainer) assertHostCanRun(adapter, preStart);
+  const secretStore = options.secretStore ?? defaultSecretStore();
   const adapterSecretValues = resolveAdapterSecretValues(secretStore, preStart.envNames);
   const secretEnvNames = Array.from(new Set([...preStart.envNames, ...repoSecretNames]));
 
@@ -790,10 +878,9 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   const ensureProxyImageFn = options.ensureProxyImage ?? ensureProxyImage;
   // An offline first Run must fail here, never after leaving a Clone and a branch behind —
   // the Allowlist proxy's image is resolved pre-flight for the same reason the Sandbox's is.
-  const [image, proxyImage] = await Promise.all([
-    ensureImage(),
-    options.network === "open" ? undefined : ensureProxyImageFn(),
-  ]);
+  const [image, proxyImage] = noContainer
+    ? [undefined, undefined]
+    : await Promise.all([ensureImage(), options.network === "open" ? undefined : ensureProxyImageFn()]);
 
   return {
     home,
@@ -817,15 +904,28 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     proxyImage,
     allowlist,
     services,
+    noContainer,
+    network,
     continued,
+    extract: continued !== undefined && options.extract === true,
+    // Without this a Continuation would silently fall back to the CLI's default model mid-session.
+    model: options.model ?? continued?.model,
   };
 }
 
-function roundRecord(prepared: PreparedRun, options: RunOptions): RoundRecord {
+/** A host Sandbox has no wall, so the Run reports the open network it actually has. */
+function networkOf(noContainer: boolean, network: NetworkMode | undefined): NetworkMode {
+  return noContainer ? "open" : (network ?? "allowlist");
+}
+
+function roundRecord(prepared: PreparedRun): RoundRecord {
   return {
     base: `${prepared.baseRef}@${prepared.baseSha}`,
-    network: options.network ?? "allowlist",
+    network: prepared.network,
     ...(prepared.adapter.name !== undefined ? { adapter: prepared.adapter.name } : {}),
+    ...(prepared.model !== undefined ? { model: prepared.model } : {}),
+    ...(prepared.noContainer ? { noContainer: true as const } : {}),
+    ...(prepared.extract ? { extract: true as const } : {}),
     roundStart: prepared.continued?.roundStart ?? null,
   };
 }
@@ -839,7 +939,7 @@ function reserveFresh(prepared: PreparedRun, options: RunOptions): Reservation {
       home,
       options.name,
       options.generateRunId ?? generateRunId,
-      roundRecord(prepared, options),
+      roundRecord(prepared),
     );
     writeFileSync(runLogPath(reservation.id, home), "");
     writeFileSync(runPromptPath(reservation.id, home), prepared.prompt);
@@ -863,7 +963,7 @@ function reserveFresh(prepared: PreparedRun, options: RunOptions): Reservation {
 function reserveContinuation(prepared: PreparedRun, continued: ContinuedRun, options: RunOptions): Reservation {
   const { home, hostRepoPath } = prepared;
   const priorLockTime = statSync(runLockPath(continued.id, home)).mtime;
-  const lock = lockRun(continued.id, home, { host: hostRepoPath, branch: continued.branch, ...roundRecord(prepared, options) });
+  const lock = lockRun(continued.id, home, { host: hostRepoPath, branch: continued.branch, ...roundRecord(prepared) });
   appendLog(
     runLogPath(continued.id, home),
     `continuation of ${continued.branch} reserved, resuming session ${continued.sessionId}: ` +
@@ -985,7 +1085,7 @@ export async function reserveDetachedRun(options: RunOptions): Promise<DetachedR
     lock: reservation.lock,
     discard: () => discardReservation(reservation, prepared.home),
     end: (error) =>
-      endUnstartedRun(reservation, prepared.home, base, options.network ?? "allowlist", undefined, error, prepared.adapter.name),
+      endUnstartedRun(reservation, prepared.home, base, prepared.network, undefined, error, prepared.adapter.name),
   };
 }
 
@@ -1002,7 +1102,8 @@ function interruptedBeforeReserving(): Error {
  */
 export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): Promise<RunResult> {
   const home = options.home ?? crisolHome();
-  const networkMode = options.network ?? "allowlist";
+  // Before pre-flight, what the options name; after it, what a Continuation inherited too.
+  let networkMode = networkOf(options.noContainer === true, options.network);
   let reservation: Reservation;
   let prepared: PreparedRun;
   let base: string;
@@ -1046,6 +1147,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throw attachResult(error, result);
     }
   }
+  networkMode = prepared.network;
   const {
     hostRepoPath,
     identity,
@@ -1066,7 +1168,9 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     proxyImage,
     allowlist,
     services,
+    noContainer,
     continued,
+    model,
   } = prepared;
 
   if (preStart.unguarded !== undefined) {
@@ -1108,6 +1212,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       `slot=${slot.index}/${maxParallel}`,
   );
 
+  const extracting = continued !== undefined && options.extract === true;
   let iterations = 0;
   let status: RunStatus = "unverified";
   let reason: string | undefined;
@@ -1131,6 +1236,8 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   let finalMessage: string | undefined;
   /** Where this round's commits start: a Continuation's earlier rounds were scanned when they ran. */
   let scanFrom = baseSha;
+  /** The extraction turn's branch tip before it ran, and so where every exit puts the branch back. */
+  let extractTip: string | undefined;
   const keepTurn = (message: string | void): void => {
     finalMessage = typeof message === "string" ? message : undefined;
     const session = adapter.sessionId?.();
@@ -1152,6 +1259,65 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   const untilStopped = <T>(step: Promise<T>, clock: WallClock): Promise<T> =>
     Promise.race([step, interruption.rejected, clock.reached]);
 
+  // No Gate ever judged what an extraction turn commits, and the branch tip is what a caller treats as verified.
+  // The ref, not HEAD: an agent that checked out another branch still moved this one if it committed to it.
+  const putBackExtraction = async (box: Sandbox, tipBefore: string): Promise<void> => {
+    const tip = (await box.exec(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).stdout.trim();
+    if (tip === tipBefore) return;
+    const reset = await box.exec(["git", "checkout", "--quiet", "--force", "-B", branch, tipBefore]);
+    if (reset.exitCode !== 0) {
+      throw new Error(`The extraction turn moved the branch and it could not be put back: ${reset.stderr.trim() || reset.stdout.trim()}`);
+    }
+    const warning =
+      `The extraction turn committed work (${tipBefore.slice(0, 7)}..${tip.slice(0, 7)}); it ran no Gate, so ` +
+      `the commits were discarded and ${branch} stays at ${tipBefore.slice(0, 7)}.`;
+    appendLog(logPath, warning);
+    warnings.push(warning);
+    options.onWarning?.(warning);
+  };
+
+  // After teardown, so no agent process is left to commit again behind it.
+  const settleExtractionClone = async (tipBefore: string): Promise<void> => {
+    const cloneTip = (): string | undefined => {
+      try {
+        return cloneBranchSha(clonePath, branch);
+      } catch {
+        return undefined;
+      }
+    };
+    if (cloneTip() !== tipBefore && noContainer) {
+      const box = startHostSandbox({ cwd: clonePath, env: {} });
+      try {
+        await putBackExtraction(box, tipBefore);
+      } catch (error) {
+        appendLog(logPath, errorMessage(error));
+      } finally {
+        await box.stop();
+      }
+    }
+    const left = cloneTip();
+    if (left === tipBefore) return;
+    try {
+      putCloneBranchBack(clonePath, branch, tipBefore);
+      writeFileSync(runCloneResetPath(id, home), "");
+      const warning =
+        `The extraction turn committed work (${tipBefore.slice(0, 7)}..${left?.slice(0, 7) ?? "nothing"}) and was stopped; ` +
+        `it ran no Gate, so ${branch} was put back to ${tipBefore.slice(0, 7)}, and the next round resets the Clone's files to it.`;
+      appendLog(logPath, warning);
+      warnings.push(warning);
+      options.onWarning?.(warning);
+      return;
+    } catch (error) {
+      appendLog(logPath, errorMessage(error));
+    }
+    const warning =
+      `The extraction turn left ${branch} at ${left?.slice(0, 7) ?? "nothing"} in the Run's Clone, and it could not ` +
+      `be put back; ${branch} stays at ${tipBefore.slice(0, 7)} in your repo, and a Continuation refuses until the two match.`;
+    appendLog(logPath, warning);
+    warnings.push(warning);
+    options.onWarning?.(warning);
+  };
+
   // Cleared before the await: a throw here leaves no message, not the prior turn's.
   const runTurn = async (turn: Promise<string | void>, clock: WallClock): Promise<void> => {
     finalMessage = undefined;
@@ -1161,11 +1327,25 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
   };
 
   const converge = async (ctx: AdapterContext, clock: WallClock): Promise<void> => {
+    if (extracting) {
+      // Read as a remote, from the host, before the agent has had a chance to touch the Clone's refs.
+      extractTip = cloneBranchSha(clonePath, branch);
+      if (extractTip === undefined) {
+        throw new Error(
+          `refs/heads/${branch} cannot be read in the Run's Clone, so the extraction turn did not run: ` +
+            "nothing could put the branch back after it, and nothing is fetched back.",
+        );
+      }
+    }
     await runTurn(
       continued !== undefined ? adapter.continueSession!(ctx, continued.sessionId, prompt) : adapter.launch(ctx),
       clock,
     );
     iterations = 1;
+    if (extracting) {
+      await putBackExtraction(ctx.sandbox, extractTip!);
+      return;
+    }
 
     while (true) {
       const completed = await adapter.reportCompletion(ctx);
@@ -1241,6 +1421,9 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         // Made even when a signal already landed: an interrupted Run still leaves its branch.
         cloneLocal(hostRepoPath, clonePath);
         checkoutNewBranch(clonePath, branch, baseSha);
+        // Through `origin` a host process reads the host repo's own `.git`, an Actions token in its
+        // config among it. Fetch-back reads the Clone by path and never needs it.
+        if (noContainer) unsetOriginUrl(clonePath);
         appendLog(logPath, `clone ready at ${clonePath}, branch ${branch} cut from ${baseSha}`);
       }
       await letSignalsLand();
@@ -1270,7 +1453,12 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         appendLog(logPath, `network wall up (${networkMode}): ${wall.networkName}`);
         if (networkMode === "allowlist") appendLog(logPath, `allowlist: ${formatAllowlistLevels(allowlist)}`);
       } else {
-        appendLog(logPath, "network open: no wall, the Sandbox is on Docker's default network");
+        appendLog(
+          logPath,
+          noContainer
+            ? "network open: no container, so no wall; the agent and the Gates run on this host's network"
+            : "network open: no wall, the Sandbox is on Docker's default network",
+        );
       }
       await letSignalsLand();
       throwIfStopped(clock);
@@ -1296,43 +1484,62 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throwIfStopped(clock);
 
       const sessionMounts: MountSpec[] = [];
+      let hostSessionEnv: Record<string, string> = {};
       if (adapter.sessionStore !== undefined) {
         mkdirSync(runSessionStorePath(id, home), { recursive: true });
-        sessionMounts.push({ hostPath: runSessionStorePath(id, home), containerPath: adapter.sessionStore, mode: "rw" });
+        if (noContainer) {
+          hostSessionEnv = adapter.hostSessionEnv?.(runSessionStorePath(id, home)) ?? {};
+        } else {
+          sessionMounts.push({ hostPath: runSessionStorePath(id, home), containerPath: adapter.sessionStore, mode: "rw" });
+        }
       }
       if (preStart.eventSink !== undefined) {
         mkdirSync(runTenazaSinkPath(id, home), { recursive: true });
         sessionMounts.push({ hostPath: runTenazaSinkPath(id, home), containerPath: preStart.eventSink.containerPath, mode: "rw" });
       }
 
-      sandbox = await startSandbox({
-        image,
-        mountPath: clonePath,
-        env: {
-          GIT_AUTHOR_NAME: identity.name,
-          GIT_AUTHOR_EMAIL: identity.email,
-          GIT_COMMITTER_NAME: identity.name,
-          GIT_COMMITTER_EMAIL: identity.email,
-          ...wall?.proxyEnv,
-        },
-        secretEnvNames,
-        secretEnv: adapterSecretValues,
-        mounts: [...preStart.mounts, ...sessionMounts],
-        volumeMounts:
-          packageManager !== undefined
-            ? [{ volume: PACKAGE_CACHE_VOLUME, containerPath: PACKAGE_CACHE_MOUNT }]
-            : [],
-        network: wall?.networkName,
-        servicesNetwork,
-        id,
-        cpus,
-        memory,
-      });
+      const sandboxEnv = {
+        GIT_AUTHOR_NAME: identity.name,
+        GIT_AUTHOR_EMAIL: identity.email,
+        GIT_COMMITTER_NAME: identity.name,
+        GIT_COMMITTER_EMAIL: identity.email,
+        ...wall?.proxyEnv,
+        ...hostSessionEnv,
+      };
+      if (noContainer) {
+        sandbox = startHostSandbox({
+          cwd: clonePath,
+          env: sandboxEnv,
+          secretEnvNames,
+          secretEnv: adapterSecretValues,
+          groupsFile: runHostGroupsPath(id, home),
+        });
+      } else {
+        sandbox = await startSandbox({
+          image: image!,
+          mountPath: clonePath,
+          env: sandboxEnv,
+          secretEnvNames,
+          secretEnv: adapterSecretValues,
+          mounts: [...preStart.mounts, ...sessionMounts],
+          volumeMounts:
+            packageManager !== undefined
+              ? [{ volume: PACKAGE_CACHE_VOLUME, containerPath: PACKAGE_CACHE_MOUNT }]
+              : [],
+          network: wall?.networkName,
+          servicesNetwork,
+          id,
+          cpus,
+          memory,
+        });
+      }
       appendLog(
         logPath,
-        `sandbox ${sandbox.containerId} started from ${image}, mounts=${sandbox.mounts.join(",")}`,
+        noContainer
+          ? `host sandbox started in ${clonePath}`
+          : `sandbox ${sandbox.containerId} started from ${image}, mounts=${sandbox.mounts.join(",")}`,
       );
-      appendLog(logPath, `sandbox capacity: cpus=${cpus}, memory=${memory}`);
+      if (!noContainer) appendLog(logPath, `sandbox capacity: cpus=${cpus}, memory=${memory}`);
       eventRelay = preStart.eventSink?.start(
         { sinkDir: runTenazaSinkPath(id, home), recordPath: runTenazaRecordPath(id, home), repoPath: clonePath },
         ({ session, reason }) =>
@@ -1346,14 +1553,19 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
 
       // Inside the Sandbox: a checkout runs the hooks, filters and fsmonitor the Clone's `.git` names.
       if (continued !== undefined) {
-        const checkout = await sandbox.exec(["git", "checkout", "--quiet", branch]);
+        const reset = existsSync(runCloneResetPath(id, home));
+        const checkout = await sandbox.exec(["git", "checkout", "--quiet", ...(reset ? ["--force"] : []), branch]);
         if (checkout.exitCode !== 0) {
           throw new Error(`\`git checkout ${branch}\` in the Sandbox failed: ${checkout.stderr.trim() || checkout.stdout.trim()}`);
+        }
+        if (reset) {
+          rmSync(runCloneResetPath(id, home), { force: true });
+          appendLog(logPath, `the Clone's index and working tree were reset to ${branch}, put back after an extraction turn`);
         }
       }
 
       // Before the agent launches, so a broken install fails the Run with `iterations: 0`.
-      if (packageManager !== undefined) {
+      if (packageManager !== undefined && !extracting) {
         appendLog(logPath, `installing dependencies with ${packageManager}`);
         await untilStopped(installDependencies(sandbox, packageManager), clock);
         appendLog(logPath, `dependencies installed with ${packageManager}`);
@@ -1373,7 +1585,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throwIfStopped(clock);
 
       try {
-        await untilStopped(converge({ sandbox, repoPath: clonePath, hostRepoPath, prompt, instructions }, clock), clock);
+        await untilStopped(converge({ sandbox, repoPath: clonePath, hostRepoPath, prompt, instructions, model }, clock), clock);
       } catch (error) {
         if (!(error instanceof CeilingReached)) throw error;
         status = "not-converged";
@@ -1381,16 +1593,19 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         appendLog(logPath, `${error.message} after ${iterations} finished iteration(s); removing the Sandbox`);
         // Removing the container is what ends the exec still in flight, and an agent still running
         // in it would otherwise commit past the scan below.
-        teardownWarning = await tearDown(sandbox, id, logPath);
+        teardownWarning = await tearDown(sandbox, id, logPath, !noContainer);
         sandboxRemoved = true;
       }
 
-      // Best-effort: a failed scan must not turn a converged Run into a failed one.
-      try {
-        const range = `${scanFrom}..${fetchCloneObjects(hostRepoPath, clonePath, branch)}`;
-        warnings.push(...scanCommitsForWarnings(hostRepoPath, range, identity));
-      } catch (error) {
-        appendLog(logPath, `commit scan failed: ${errorMessage(error)}`);
+      // Best-effort: a failed scan must not turn a converged Run into a failed one. An extraction
+      // turn's commits are discarded, so there is nothing of it to scan.
+      if (!extracting) {
+        try {
+          const range = `${scanFrom}..${fetchCloneObjects(hostRepoPath, clonePath, branch)}`;
+          warnings.push(...scanCommitsForWarnings(hostRepoPath, range, identity));
+        } catch (error) {
+          appendLog(logPath, `commit scan failed: ${errorMessage(error)}`);
+        }
       }
     } catch (error) {
       if (error instanceof CeilingReached) {
@@ -1405,6 +1620,16 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       if (error instanceof ProviderFailureError) options.onProviderFailure?.(`provider: ${error.category}`);
     }
 
+    // A turn that threw has ended, so its Sandbox can still put the branch back. One interrupted or
+    // stopped at the ceiling may still be running, and is put back only once teardown ended it.
+    if (extractTip !== undefined && sandbox !== undefined && !sandboxRemoved && primaryError !== undefined && interruption.by === undefined) {
+      try {
+        await putBackExtraction(sandbox, extractTip);
+      } catch (error) {
+        appendLog(logPath, errorMessage(error));
+      }
+    }
+
     // Read before the proxy container is removed — there is no log left to read after.
     if (wall) {
       try {
@@ -1416,8 +1641,9 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       }
     }
 
-    if (!sandboxRemoved) teardownWarning = await tearDown(sandbox, id, logPath);
+    if (!sandboxRemoved) teardownWarning = await tearDown(sandbox, id, logPath, !noContainer);
     eventRelay?.stop();
+    if (extractTip !== undefined) await settleExtractionClone(extractTip);
     if (teardownWarning !== undefined) {
       warnings.push(teardownWarning);
       options.onWarning?.(teardownWarning);
@@ -1466,15 +1692,22 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       }
     }
 
-    try {
-      fetchBack(hostRepoPath, clonePath, branch, continued?.roundStart ?? null, (signal) =>
-        appendLog(logPath, `fetch-back killed by ${signal}; retrying`),
-      );
+    if (extracting) {
+      // A Continuation starts only with the host's branch level with the Clone's, so the branch is
+      // already home, and `crisol recover` must not bring back what the turn left in the Clone.
       fetchedBack = true;
-      appendLog(logPath, `fetch-back complete: ${branch} now in ${hostRepoPath}`);
-    } catch (error) {
-      fetchBackError = error;
-      appendLog(logPath, `fetch-back failed: ${errorMessage(error)}`);
+      appendLog(logPath, `fetch-back skipped: an extraction turn never moves ${branch}`);
+    } else {
+      try {
+        fetchBack(hostRepoPath, clonePath, branch, continued?.roundStart ?? null, (signal) =>
+          appendLog(logPath, `fetch-back killed by ${signal}; retrying`),
+        );
+        fetchedBack = true;
+        appendLog(logPath, `fetch-back complete: ${branch} now in ${hostRepoPath}`);
+      } catch (error) {
+        fetchBackError = error;
+        appendLog(logPath, `fetch-back failed: ${errorMessage(error)}`);
+      }
     }
     // Here and not beside the commit scan: an error, an interrupt or a provider failure skips that
     // scan, yet Fetch-back still lands the branch on the host.
@@ -1498,15 +1731,23 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         reason = `error: ${errorMessage(primaryError)}`;
       }
     }
+    // An extraction turn that ended short reports how: the verdict it would otherwise keep can read `verified`.
+    const verdict = !extracting
+      ? { status, reason, iterations, gates: gateResults }
+      : status === "not-converged"
+        ? { status, reason, iterations: continued.result.iterations, gates: continued.result.gates }
+        : continued.result;
     const result: RunResult = {
       run: id,
       branch,
       base,
-      status,
-      ...(reason !== undefined ? { reason } : {}),
+      status: verdict.status,
+      ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}),
       ...(adapter.name !== undefined ? { adapter: adapter.name } : {}),
-      iterations,
-      gates: gateResults,
+      ...(model !== undefined ? { model } : {}),
+      ...(noContainer ? { noContainer: true as const } : {}),
+      iterations: verdict.iterations,
+      gates: verdict.gates,
       network: networkMode,
       blocked,
       ...(networkMode === "learn" ? { reached } : {}),
@@ -1516,10 +1757,13 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       ...(finalMessage !== undefined ? { finalMessage } : {}),
     };
 
+    // An extraction turn's outcome reaches only its caller: the record keeps the verdict of the last
+    // round a Gate judged, which a later Continuation reads back as its own starting point.
+    const record = extracting ? withJudgedVerdict(result, continued.result) : result;
     // Written on every exit, before the Run lock frees: recover and gc read it as the Run's last word.
     try {
-      writeFileSync(runResultPath(id, home), JSON.stringify(result, null, 2));
-      appendLog(logPath, `result written: ${JSON.stringify(result)}`);
+      writeFileSync(runResultPath(id, home), JSON.stringify(record, null, 2));
+      appendLog(logPath, `result written: ${JSON.stringify(record)}`);
     } catch (error) {
       resultError = error;
       appendLog(logPath, `result.json could not be written: ${errorMessage(error)}`);
@@ -1529,12 +1773,17 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       addTrackedSize(home, runDirSizeBytes(id, home) - talliedBytes);
     } catch {}
 
-    // A provider failure resolves rather than rejects, as long as nothing else also went wrong.
-    if (primaryError instanceof ProviderFailureError && fetchBackError === undefined && resultError === undefined) {
+    // A provider failure resolves rather than rejects, as long as nothing else also went wrong. Not
+    // an extraction turn's: its caller reads the reply, and the exit code is what says there is none.
+    if (!extracting && primaryError instanceof ProviderFailureError && fetchBackError === undefined && resultError === undefined) {
       return result;
     }
 
-    const errors = [primaryError, fetchBackError].filter((error) => error !== undefined);
+    const turnError =
+      extracting && primaryError === undefined && status === "not-converged"
+        ? new Error("The extraction turn reached the wall-clock ceiling before it ended.")
+        : undefined;
+    const errors = [primaryError ?? turnError, fetchBackError].filter((error) => error !== undefined);
     if (errors.length === 2) {
       throw attachResult(new AggregateError(errors, "Run failed and Fetch-back also failed"), result);
     }
@@ -1547,6 +1796,18 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     lock.release();
     slot.release();
   }
+}
+
+function withJudgedVerdict(turn: RunResult, judged: RunResult): RunResult {
+  const { reason: _reason, model: _model, ...rest } = turn;
+  return {
+    ...rest,
+    status: judged.status,
+    ...(judged.reason !== undefined ? { reason: judged.reason } : {}),
+    ...(judged.model !== undefined ? { model: judged.model } : {}),
+    iterations: judged.iterations,
+    gates: judged.gates,
+  };
 }
 
 /**

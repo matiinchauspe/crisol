@@ -220,7 +220,7 @@ describe("crisol run --max-iterations / --timeout validation", () => {
     }
   });
 
-  test("--timeout with a non-integer value is a usage error", async () => {
+  test("--timeout with a non-numeric value is a usage error", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     try {

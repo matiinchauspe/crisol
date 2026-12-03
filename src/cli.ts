@@ -28,8 +28,8 @@ import { colourIsOn, formatRunResult, outputColumns } from "./run-result-output"
 import { CLAUDE_TOKEN_SECRET_NAME } from "./secret-store";
 
 const USAGE =
-  'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... ' +
-  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>]";
+  'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... ' +
+  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--adapter <fake|claude-code>] [--model <id>]";
 
 const ALLOW_USAGE = "Usage: crisol allow <host> [--repo]";
 
@@ -62,7 +62,20 @@ const STAND_IN_MESSAGE = "The scripted stand-in Adapter ran; no agent worked on 
  */
 function createAdapter(name: string): Adapter {
   if (name === "claude-code") return new ClaudeCodeAdapter();
-  if (name === "fake") return new FakeAdapter(DEFAULT_SCRIPT, undefined, undefined, { launch: STAND_IN_MESSAGE, continue: STAND_IN_MESSAGE });
+  if (name === "fake") {
+    // The stand-in declares no secret of its own, so a test at the CLI seam names the ones it needs.
+    const secretNames = (process.env.CRISOL_FAKE_SECRETS ?? "").split(",").filter((secret) => secret !== "");
+    // Likewise a provider that fails mid-turn, which no shell step the stand-in runs can raise.
+    const continueFailure = process.env.CRISOL_FAKE_CONTINUE_FAILURE;
+    return new FakeAdapter(
+      DEFAULT_SCRIPT,
+      undefined,
+      undefined,
+      { launch: STAND_IN_MESSAGE, continue: STAND_IN_MESSAGE },
+      continueFailure ? { continueFailure: { category: continueFailure } } : {},
+      secretNames,
+    );
+  }
   throw new Error(`Run recorded an unknown Adapter "${name}"; pass --adapter explicitly to continue it.`);
 }
 
@@ -76,11 +89,15 @@ interface ParsedRunArgs {
   base?: string;
   name?: string;
   continue?: string;
+  extract: boolean;
   gates: string[];
   maxIterations?: number;
   timeoutMinutes?: number;
-  network: NetworkMode;
+  /** Absent unless given, so `--no-container` can tell an explicit wall from the default. */
+  network?: NetworkMode;
+  noContainer: boolean;
   adapterName?: AdapterName;
+  model?: string;
 }
 
 /** A value that looks like another flag is a usage error, or `--base --json` would quietly run with no base. */
@@ -97,6 +114,17 @@ function readIntFlagValue(argv: string[], index: number, flag: string): number {
   const value = parsePositiveInteger(raw);
   if (value === undefined) {
     throw new Error(`${flag} must be a positive integer, got "${raw}".\n${USAGE}`);
+  }
+  return value;
+}
+
+const POSITIVE_DECIMAL = /^(\d+(\.\d*)?|\.\d+)$/;
+
+function readPositiveNumberFlagValue(argv: string[], index: number, flag: string): number {
+  const raw = readFlagValue(argv, index, flag);
+  const value = POSITIVE_DECIMAL.test(raw) ? Number(raw) : 0;
+  if (!(value > 0)) {
+    throw new Error(`${flag} must be a positive number, got "${raw}".\n${USAGE}`);
   }
   return value;
 }
@@ -128,11 +156,14 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
   let base: string | undefined;
   let name: string | undefined;
   let continued: string | undefined;
+  let extract = false;
   const gates: string[] = [];
   let maxIterations: number | undefined;
   let timeoutMinutes: number | undefined;
-  let network: NetworkMode = "allowlist";
+  let network: NetworkMode | undefined;
+  let noContainer = false;
   let adapterName: AdapterName | undefined;
+  let model: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -160,6 +191,8 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     } else if (arg === "--continue") {
       continued = readFlagValue(argv, i + 1, "--continue");
       i++;
+    } else if (arg === "--extract") {
+      extract = true;
     } else if (arg === "--gate") {
       gates.push(readFlagValue(argv, i + 1, "--gate"));
       i++;
@@ -167,13 +200,18 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       maxIterations = readIntFlagValue(argv, i + 1, "--max-iterations");
       i++;
     } else if (arg === "--timeout") {
-      timeoutMinutes = readIntFlagValue(argv, i + 1, "--timeout");
+      timeoutMinutes = readPositiveNumberFlagValue(argv, i + 1, "--timeout");
       i++;
     } else if (arg === "--network") {
       network = readNetworkFlagValue(argv, i + 1);
       i++;
+    } else if (arg === "--no-container") {
+      noContainer = true;
     } else if (arg === "--adapter") {
       adapterName = readAdapterFlagValue(argv, i + 1);
+      i++;
+    } else if (arg === "--model") {
+      model = readFlagValue(argv, i + 1, "--model");
       i++;
     } else if (!arg.startsWith("--")) {
       tasks.push(arg);
@@ -201,6 +239,23 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       );
     }
   }
+  if (extract) {
+    const refused = [
+      continued === undefined && "no --continue to name the Run",
+      gates.length > 0 && "--gate",
+      maxIterations !== undefined && "--max-iterations",
+    ].find((reason): reason is string => typeof reason === "string");
+    if (refused !== undefined) {
+      throw new Error(
+        `--extract sends one turn to a finished Run and runs no Gate, so it needs --continue and takes neither --gate nor --max-iterations (${refused}).\n${USAGE}`,
+      );
+    }
+  }
+  if (noContainer && network !== undefined && network !== "open") {
+    throw new Error(
+      `--no-container has no network wall, so --network ${network} cannot be enforced; omit --network or pass open.\n${USAGE}`,
+    );
+  }
   if (tasks.length > 1 && name !== undefined) {
     throw new Error(`--name names one branch; it cannot be used with ${tasks.length} Tasks.\n${USAGE}`);
   }
@@ -223,11 +278,14 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     base,
     name,
     continue: continued,
+    extract,
     gates,
     maxIterations,
     timeoutMinutes,
     network,
+    noContainer,
     adapterName,
+    model,
   };
 }
 
@@ -322,6 +380,8 @@ function formatOutcome(outcome: RecoverOutcome): string {
       return `Run ${outcome.run}: up to date.`;
     case "never-cut":
       return `Run ${outcome.run}: ended before cutting a branch.`;
+    case "extraction":
+      return `Run ${outcome.run}: an extraction turn died; nothing was fetched back, and ${outcome.branch} stays at ${outcome.sha.slice(0, 7)}.`;
   }
 }
 
@@ -635,11 +695,15 @@ async function main(argv: string[]): Promise<number> {
     baseSha: handoff?.baseSha,
     name: args.name,
     continue: args.continue,
+    extract: args.extract,
     gates: args.gates,
     maxIterations: args.maxIterations,
-    ceilingMs: args.timeoutMinutes !== undefined ? args.timeoutMinutes * 60 * 1000 : undefined,
+    ceilingMs: args.timeoutMinutes !== undefined ? Math.max(1, Math.round(args.timeoutMinutes * 60 * 1000)) : undefined,
     network: args.network,
+    // Absent without the flag, so a Continuation inherits its Run's mode rather than requesting a container.
+    noContainer: args.noContainer ? true : undefined,
     adapter: adapterName !== undefined ? createAdapter(adapterName) : undefined,
+    model: args.model,
     adapterByName: createAdapter,
   };
 

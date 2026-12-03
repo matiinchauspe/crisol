@@ -1,9 +1,18 @@
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { listRunSandboxIds, removeRunSandboxes } from "./docker";
 import { crisolChangeWarnings } from "./declaration-warning";
-import { branchSha, cloneBranchSha, fetchBack } from "./git";
+import { branchSha, cloneBranchSha, fetchBack, putCloneBranchBack } from "./git";
+import { killRecordedGroups } from "./host-sandbox";
 import { removeNetworkByRunId } from "./network";
-import { runLockPath, runLogPath, runRepoPath, runResultPath, runsRoot } from "./paths";
+import {
+  runCloneResetPath,
+  runHostGroupsPath,
+  runLockPath,
+  runLogPath,
+  runRepoPath,
+  runResultPath,
+  runsRoot,
+} from "./paths";
 import type { RunLockRecord, RunResult } from "./run";
 import { probeRunLock } from "./slots";
 
@@ -12,6 +21,7 @@ export type RecoverOutcome =
   | { run: string; kind: "up-to-date" }
   | { run: string; kind: "never-cut" }
   | { run: string; kind: "recovered"; branch: string; host: string; sha: string }
+  | { run: string; kind: "extraction"; branch: string; sha: string }
   | { run: string; kind: "skipped"; why: string }
   | { run: string; kind: "failed"; error: string };
 
@@ -40,6 +50,9 @@ export function readRunLockRecord(id: string, home: string): RunLockRecord | und
       ...(typeof record.base === "string" ? { base: record.base } : {}),
       ...(typeof record.network === "string" ? { network: record.network } : {}),
       ...(typeof record.adapter === "string" ? { adapter: record.adapter } : {}),
+      ...(typeof record.model === "string" ? { model: record.model } : {}),
+      ...(record.noContainer === true ? { noContainer: true as const } : {}),
+      ...(record.extract === true ? { extract: true as const } : {}),
       ...(typeof record.roundStart === "string" || record.roundStart === null ? { roundStart: record.roundStart } : {}),
     };
   } catch {
@@ -81,6 +94,8 @@ function interruptedFirstRound(id: string, record: RunLockRecord): RunResult | u
     status: "not-converged",
     reason: INTERRUPTED,
     ...(record.adapter !== undefined ? { adapter: record.adapter } : {}),
+    ...(record.model !== undefined ? { model: record.model } : {}),
+    ...(record.noContainer ? { noContainer: true as const } : {}),
     iterations: 0,
     gates: [],
     network: record.network,
@@ -100,6 +115,8 @@ function interruptedContinuation(result: RunResult): RunResult {
     status: "not-converged",
     reason: INTERRUPTED,
     ...(result.adapter !== undefined ? { adapter: result.adapter } : {}),
+    ...(result.model !== undefined ? { model: result.model } : {}),
+    ...(result.noContainer ? { noContainer: true as const } : {}),
     iterations: result.iterations,
     gates: result.gates,
     network: result.network,
@@ -141,8 +158,46 @@ function settleResult(id: string, home: string, record: RunLockRecord): void {
 }
 
 /**
- * The dead Run's Sandbox goes first: its agent may still be committing to the Clone, and the
- * branch recover brings back must be the Clone's final commit.
+ * An extraction turn's commits were never judged, so nothing of it is fetched back: the Clone's
+ * branch goes back to where the turn began, and the Run result keeps the verdict it already held.
+ */
+function settleDeadExtraction(
+  id: string,
+  home: string,
+  record: RunLockRecord,
+  clonePath: string,
+  cloneSha: string,
+): RecoverOutcome {
+  const tipBefore = record.roundStart;
+  if (typeof tipBefore !== "string") {
+    return { run: id, kind: "failed", error: "its lock record does not say where the extraction turn began" };
+  }
+  if (cloneSha !== tipBefore) {
+    try {
+      putCloneBranchBack(clonePath, record.branch, tipBefore);
+      writeFileSync(runCloneResetPath(id, home), "");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendLog(id, home, `the extraction turn's commits could not be discarded: ${message}`);
+      return { run: id, kind: "failed", error: message };
+    }
+  }
+  const warning =
+    `An extraction turn died before it ended; it ran no Gate, so ${record.branch} stays at ${tipBefore.slice(0, 7)}` +
+    (cloneSha !== tipBefore ? ` and its commits (${tipBefore.slice(0, 7)}..${cloneSha.slice(0, 7)}) were discarded.` : ".");
+  appendLog(id, home, warning);
+  const result = readStoredResult(id, home);
+  if (result !== undefined) {
+    const settled = { ...result, warnings: [...result.warnings, warning], finishedAt: Date.now() };
+    writeFileSync(runResultPath(id, home), JSON.stringify(settled, null, 2));
+  }
+  return { run: id, kind: "extraction", branch: record.branch, sha: tipBefore };
+}
+
+/**
+ * The dead Run's agent goes first: it may still be committing to the Clone, and the branch recover
+ * brings back must be the Clone's final commit. A host-mode agent runs in process groups of its own,
+ * which outlive Crisol, so recover ends the ones the Run recorded.
  */
 async function recoverDeadRun(
   id: string,
@@ -150,6 +205,10 @@ async function recoverDeadRun(
   record: RunLockRecord,
   hasSandbox: boolean,
 ): Promise<RecoverOutcome> {
+  if (record.noContainer) {
+    const killed = killRecordedGroups(runHostGroupsPath(id, home));
+    if (killed.length > 0) appendLog(id, home, `killed the dead Run's agent (process groups ${killed.join(", ")})`);
+  }
   if (hasSandbox) {
     // The proxy container carries the same label, so this sweep removes it too.
     const removed = await removeRunSandboxes(id);
@@ -176,6 +235,7 @@ async function recoverDeadRun(
     return { run: id, kind: "failed", error: message };
   }
   if (cloneSha === undefined) return { run: id, kind: "skipped", why: `${record.branch} was never cut in its Clone` };
+  if (record.extract) return settleDeadExtraction(id, home, record, clonePath, cloneSha);
   if (!existsSync(record.host)) return { run: id, kind: "failed", error: `its host repo ${record.host} is gone` };
 
   if (branchSha(record.host, record.branch) === cloneSha) {
@@ -202,13 +262,20 @@ async function recoverDeadRun(
  */
 export async function recover(home: string): Promise<RecoverReport> {
   const ids = existsSync(runsRoot(home)) ? readdirSync(runsRoot(home)).sort() : [];
-  const sandboxIds = ids.length > 0 ? listRunSandboxIds() : new Set<string>();
   const report: RecoverReport = { outcomes: [], networkWarnings: [] };
-  if (sandboxIds === undefined) {
-    report.dockerWarning =
-      "Docker could not be asked for leftover Sandboxes; a dead Run's agent may still be writing to its Clone, " +
-      "and its Allowlist network is left in place.";
-  }
+  // Asked only once a dead Run used a container: a host where every Run ran with no container may have no Docker.
+  let sandboxIds: Set<string> | undefined | null = null;
+  const listSandboxes = (): Set<string> | undefined => {
+    if (sandboxIds === null) {
+      sandboxIds = listRunSandboxIds();
+      if (sandboxIds === undefined) {
+        report.dockerWarning =
+          "Docker could not be asked for leftover Sandboxes; a dead Run's agent may still be writing to its Clone, " +
+          "and its Allowlist network is left in place.";
+      }
+    }
+    return sandboxIds;
+  };
 
   for (const id of ids) {
     const record = readRunLockRecord(id, home);
@@ -226,10 +293,11 @@ export async function recover(home: string): Promise<RecoverReport> {
       const result = readStoredResult(id, home);
       // Once fetched back, the branch is the user's to merge, delete or advance.
       if (result?.fetchBack && !resultIsStale(id, home, result)) continue;
-      report.outcomes.push(await recoverDeadRun(id, home, record, sandboxIds?.has(id) ?? false));
+      const sandboxes = record.noContainer ? undefined : listSandboxes();
+      report.outcomes.push(await recoverDeadRun(id, home, record, sandboxes?.has(id) ?? false));
       // After fetch-back, and only when Docker answered: a network left behind is a leak to report,
       // never a reason to leave the branch unrecovered.
-      if (sandboxIds !== undefined) {
+      if (sandboxes !== undefined) {
         const networkRemoved = await removeNetworkByRunId(id);
         if (!networkRemoved.ok) {
           appendLog(id, home, `Allowlist network removal failed: ${networkRemoved.stderr}`);

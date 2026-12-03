@@ -22,6 +22,8 @@ export interface StopResult {
 }
 
 export interface Sandbox {
+  /** Set only by a Sandbox that is processes of this host, not a container. */
+  readonly host?: true;
   readonly containerId: string;
   readonly mounts: readonly string[];
   /** `stdin`, not argv, carries text of any size: Linux caps one argv string at 128 KiB. */

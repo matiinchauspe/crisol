@@ -32,6 +32,7 @@ export interface AdapterContext {
   prompt: string;
   /** `~/.crisol/instructions.md`, when present; the global `~/.claude/CLAUDE.md` never reaches a Run. */
   instructions?: string;
+  model?: string;
 }
 
 export interface Adapter {
@@ -40,8 +41,12 @@ export interface Adapter {
    * that implements `continueSession` without one.
    */
   readonly name?: string;
-  /** `projectImage` is the resolved Project layer's tag; the Agent layer, if any, builds `FROM` it. */
-  declarePreStart(projectImage: string): PreStartDeclaration;
+  /**
+   * `projectImage` is the resolved Project layer's tag; the Agent layer, if any, builds `FROM` it.
+   * `host` is set when the Run has no container: declare only what a host process can use, or throw
+   * to refuse the Run before any Clone exists.
+   */
+  declarePreStart(projectImage: string, host?: boolean): PreStartDeclaration;
   /** Replaces Crisol's default wording. It must name every Gate it is given, or the Run fails before launch. */
   preamble?(gates: readonly string[]): string;
   /**
@@ -57,6 +62,12 @@ export interface Adapter {
    * it, so the session outlives the Sandbox and a Continuation finds it again.
    */
   readonly sessionStore?: string;
+  /**
+   * Lets an Adapter that declares a `sessionStore` run with no container, where nothing can be
+   * mounted over it: the env that makes the agent keep its sessions in `hostStore`, a dir of the
+   * Run's. Absent, such an Adapter is refused there.
+   */
+  hostSessionEnv?(hostStore: string): Record<string, string>;
   /** The session the last turn ran in, which Crisol keeps in the Run dir for a Continuation. */
   sessionId?(): string | undefined;
   /**

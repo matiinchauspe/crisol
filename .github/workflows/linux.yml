@@ -1,0 +1,114 @@
+name: Linux
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: linux-${{ github.ref }}
+  # A push to main keeps its own result, so two quick merges do not leave the first commit unchecked.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  no-container:
+    name: Run with no container on ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      # The runner image ships Docker, which would hide a Run that quietly used it.
+      - name: Put a docker that fails ahead of the real one
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/no-docker"
+          printf '#!/bin/sh\necho "docker was called" >&2\nexit 99\n' > "$RUNNER_TEMP/no-docker/docker"
+          chmod +x "$RUNNER_TEMP/no-docker/docker"
+          echo "$RUNNER_TEMP/no-docker" >> "$GITHUB_PATH"
+
+      - name: Compile the Linux binary
+        run: bun run build:linux
+
+      - name: The binary runs
+        run: test "$(dist/crisol-linux-x64 --version)" = "$(bun -e 'console.log(require("./package.json").version)')"
+
+      - name: A Run with one Gate ends verified
+        run: |
+          set -euo pipefail
+          export CRISOL_HOME="$RUNNER_TEMP/crisol-home"
+          repo="$RUNNER_TEMP/repo"
+          git init --quiet -b main "$repo"
+          cd "$repo"
+          git config user.name "ci"
+          git config user.email "ci@example.com"
+          echo hello > README.md
+          mkdir .crisol
+          printf 'gates = ["true"]\n' > .crisol/config.toml
+          git add .
+          git commit --quiet -m "chore: initial commit"
+          "$GITHUB_WORKSPACE/dist/crisol-linux-x64" run "say hello" --adapter fake --no-container --json | tee "$RUNNER_TEMP/result.json"
+          test "$(jq -r .status "$RUNNER_TEMP/result.json")" = "verified"
+
+      # Each suite below starts at least one Run on the container path, builds an image or drives
+      # Docker itself, none of which Crisol supports on Linux.
+      - name: Every suite except the ones that need a container runtime
+        run: |
+          set -euo pipefail
+          needs_container=(
+            test/adapter-pre-start.test.ts
+            test/agent-layer-bases.test.ts
+            test/base-ref.test.ts
+            test/ceiling.test.ts
+            test/cli-args.test.ts
+            test/clone-isolation.test.ts
+            test/clone-secret-isolation.test.ts
+            test/commits.test.ts
+            test/committed-branch.test.ts
+            test/containment.test.ts
+            test/continuation.test.ts
+            test/credentials.test.ts
+            test/crisol-config-at-base.test.ts
+            test/declaration-warning.test.ts
+            test/dependencies.test.ts
+            test/detach-status-logs.test.ts
+            test/extract-container.test.ts
+            test/failure-paths.test.ts
+            test/fan-out.test.ts
+            test/fetch-back.test.ts
+            test/gates-converge.test.ts
+            test/gc.test.ts
+            test/hostile-clone.test.ts
+            test/init.test.ts
+            test/network-levels.test.ts
+            test/network.test.ts
+            test/provider-failure-and-capacity.test.ts
+            test/recover.test.ts
+            test/run-id-collision.test.ts
+            test/run-ownership.test.ts
+            test/run.test.ts
+            test/services.test.ts
+            test/signal-handling.test.ts
+            test/slot-queue.test.ts
+            test/teardown.test.ts
+            test/tenaza-inside.test.ts
+            test/text-input.test.ts
+            test/two-layer-image.test.ts
+          )
+          suites=()
+          for suite in test/*.test.ts; do
+            [[ " ${needs_container[*]} " == *" $suite "* ]] || suites+=("$suite")
+          done
+          bun test "${suites[@]}"

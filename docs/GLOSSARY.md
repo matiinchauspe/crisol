@@ -11,6 +11,9 @@ _Avoid_: Job, execution, invocation
 **Continuation**:
 A Run taken up again after its Run result, on its own Clone and agent session, with a new request
 as its input. It rewrites the Run result and never creates another branch.
+With `--extract` it is an **extraction turn**: no Gate runs, the branch never moves, and the Run
+result keeps the verdict of the last round a Gate judged, even when the turn ends short; only
+the CLI output reports how it ended.
 _Avoid_: Resume (what an Adapter does between iterations), Retry, Rerun (those start from scratch)
 
 **Task**:
@@ -132,8 +135,8 @@ _Avoid_: Credential (too broad — git identity and the Claude token are both "c
 only the token is a Secret by this definition), Token (one specific Secret, not every Secret)
 
 **SecretStore**:
-Crisol's own store for a Secret's value, outside any Run (v1: the macOS Keychain, behind one
-Crisol-owned entry). `crisol auth` is its only writer; `run.ts` reads it for an Adapter-declared
-Secret.
-_Avoid_: Vault, keychain (lowercase "keychain" names the v1 mechanism; SecretStore is the
+Where Crisol reads a Secret's value from, outside any Run: on macOS the Keychain entry `crisol auth`
+wrote, then the host's own environment; elsewhere the environment alone (ADR 0042). `crisol auth` is
+the only writer; `run.ts` reads it for an Adapter-declared Secret.
+_Avoid_: Vault, keychain (lowercase "keychain" names one mechanism; SecretStore is the
 interface above it — see docs/adr/0007)

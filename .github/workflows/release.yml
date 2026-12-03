@@ -67,6 +67,47 @@ jobs:
             dist/checksums.txt
           generate_release_notes: true
 
+  # Its checksums are a file of their own: `scripts/formula.ts` reads `checksums.txt` and takes only
+  # the two macOS names.
+  linux:
+    name: Build and publish the Linux binary
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Check the Bun version matches .bun-version
+        run: test "$(bun --version)" = "$(tr -d '[:space:]' < .bun-version)"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Compile
+        run: bun run build:linux
+
+      - name: Smoke-test the binary
+        run: test "$(dist/crisol-linux-x64 --version)" = "${GITHUB_REF_NAME#v}"
+
+      - name: Compute checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum crisol-linux-x64 > checksums-linux.txt
+          cat checksums-linux.txt
+
+      - name: Add the binary to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/crisol-linux-x64 dist/checksums-linux.txt --clobber
+
   # The tagged commit predates its own checksums, and main takes changes only through a pull
   # request, so the filled formula reaches main as a PR the owner merges. A job of its own, filled
   # from the published checksums.txt, so re-running it never rebuilds or re-uploads a binary.

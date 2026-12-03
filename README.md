@@ -85,7 +85,7 @@ flowchart LR
 
 | | |
 |---|---|
-| **OS** | macOS, Apple silicon or Intel (Linux is planned) |
+| **OS** | macOS, Apple silicon or Intel. Linux runs only with `--no-container`, below |
 | **Containers** | A running Docker engine: OrbStack, Docker Desktop, or Colima |
 | **Agent** | Claude Code (`claude`) on your host; the Sandbox installs the same version |
 | **Repo** | Any git repo with at least one commit |
@@ -135,7 +135,7 @@ full name is how you tell it you trust this one. A plain `brew install crisol` f
 ## Usage
 
 ```
-crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch>] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--adapter <fake|claude-code>]
+crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... [--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open> | --no-container] [--adapter <fake|claude-code>] [--model <id>]
 crisol allow <host> [--repo]
 crisol status
 crisol logs <run>
@@ -154,11 +154,14 @@ crisol --version
 | `--base <ref>` | your current `HEAD` | Branch, tag or sha to cut the Run's branch from. It must be reachable from a local branch, a tag or `HEAD`, because that is all the Clone receives. To use `origin/main`, check it out or fast-forward a local branch onto it first. |
 | `--name <branch>` | `crisol/<id>` | The branch name the Run leaves in your repo. Refused before anything happens if it clashes with an existing branch, a tag, or a branch path (for example `feat` vs `feat/x`). Only with a single Task. |
 | `--continue <branch>` | none | Takes up again the finished Run whose own Clone still holds this branch, with the Task as the new request. Not with `--name`, `--base`, `--detach` or several Tasks. See [Continue a Run](#continue-a-run). |
+| `--extract` | off | With `--continue`: sends the request as one turn that runs no Gate, spends no iteration and never moves the branch; `result.json` keeps its `status`, `gates`, `iterations` and `model` even when the turn fails, which the output and exit code report instead, and `finalMessage` is the agent's reply. See [Ask a finished Run a question](#ask-a-finished-run-a-question). Not without `--continue`, nor with `--gate` or `--max-iterations`. |
 | `--gate <cmd>` | none | A command whose exit code decides whether the work is right. Repeatable. Any `--gate` replaces your repo's own `.crisol/config.toml` Gates entirely — it never merges with them. |
 | `--max-iterations <n>` | `5` | Overrides how many Gate-fail-then-resume attempts this Run gets before `not-converged`. Must be a positive integer. |
-| `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive integer. |
+| `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive number; a fraction such as `0.5` is thirty seconds. |
 | `--network <allowlist\|learn\|open>` | `allowlist` | `learn` lets the Run reach any host and records which; `open` drops the wall. See [Network](#network). |
+| `--no-container` | off; on `--continue`, the Run's own | Runs the agent and the Gates as processes of this host, with no container and no wall; required on Linux. Refused on a `--continue` of a Run that began in a container. Not with `--network allowlist` or `learn`. See [No container](#no-container). |
 | `--adapter <fake\|claude-code>` | `claude-code`; on `--continue`, the Run's own recorded Adapter | Which Adapter runs the Task. `claude-code` runs Claude Code (`crisol auth` first — see [Credentials](#credentials)); `fake` is the suite's own scripted stand-in, which does no work. See [Continue a Run](#continue-a-run) for how a Continuation matches it. |
+| `--model <id>` | the agent CLI's own default | The model the agent works with, passed to the Adapter on every turn (for `claude-code`, as `claude --model <id>`) and kept as `model` in the Run result. On `--continue`, the Run's recorded model unless this names another. |
 | `--json` | off | Print the Run result as JSON instead of the block a person reads — one JSON line per Run when there are several Tasks. |
 | `--detach` | off | Return at once with the run id and let the Run finish in the background. One Task only, and not with `--json`. See [Detach, status and logs](#detach-status-and-logs). |
 
@@ -345,6 +348,25 @@ round's result stays current. One killed mid-round shows `dead`; after `crisol r
 `not-converged`, `interrupted: …`, with no `finalMessage` — the round before it never wrote one, so
 that message is dropped rather than shown as this round's own.
 
+### Ask a finished Run a question
+
+```console
+$ crisol run --continue crisol/9f496a56 --extract "Reply with one <output> block." --json
+```
+
+`--extract` sends a Continuation's turn without its Gates: nothing runs the Gates, no iteration is
+spent and a Stop line is not read. The request reaches the agent bare, without the Preamble. The Run
+result keeps the `status`, `reason`, `gates`, `iterations` and `model` of the round before, and its
+`finalMessage` is the agent's reply, so a script reads it from `--json`. A `--model` reaches only
+this turn; a later `--continue` still inherits the Run's own.
+
+The branch never moves: whatever the turn commits is discarded, with a warning, and nothing is
+fetched back, not even by `crisol recover` after a `kill -9`. A turn that fails, hits the ceiling,
+is interrupted or meets a provider failure prints that instead: `--json` shows `status`
+`not-converged` with its `reason`, and the exit code is 1. The Run's `result.json` keeps the
+verdict, so retrying the turn reports it again
+([ADR 0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md)).
+
 ### Network
 
 Every Sandbox sits on its own Docker `--internal` network — no route out at all except through a
@@ -431,6 +453,34 @@ result is printed; `reached` is in it.
 `--network open` stands up no wall at all: the Sandbox sits on Docker's default network and
 `network` reads `"open"`.
 
+### No container
+
+`crisol run --no-container` starts no container and no wall: the agent and the Gates run as
+processes of this host, in the Run's Clone, and `network` reads `"open"`
+([ADR 0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md)). It is how Crisol
+runs on Linux, and on a CI runner, which needs no Docker. Use it only on a host you throw away:
+nothing but the Clone stands between the agent and the rest of the machine. A `--continue` of such
+a Run stays on the host without the flag; the Run result records it as `noContainer: true`. A Run
+is continued in the mode it began in, so `--no-container` on a Run that began in a container is
+refused before anything starts.
+
+The agent runs as your user, with your real `HOME`, so it reads every file you can, your repo's own
+`.git/config` among them, and the environment of your other processes. Crisol only keeps its own
+environment trimmed: `PATH`, `HOME`, the locale, `CI` and the variables that point a toolchain at
+its home (ADR 0041 lists them), plus the secrets the Run declares. The Clone's `origin` has no URL,
+so its config does not name your repo, though its `origin/*` refs stay for a Gate that names
+them and its reflog still records `clone: from <your repo>`; Fetch-back reads the Clone by path.
+The Clone is the only write path to your repo only for an agent that stays in it: this agent runs
+as you, so it can write your repo directly, and the branch staying put during an extraction turn
+holds under the same condition. On a CI runner, protect the job's credentials in the job: check out
+with `persist-credentials: false`, and give the agent's step only the agent's token.
+
+It refuses `--network allowlist` and `--network learn`, a repo that declares Services, and an
+Adapter that needs a mount or an event sink inside the Sandbox. The Claude Code Adapter runs with
+the host's own `claude` on `PATH`, keeping its sessions in the Run's dir
+([ADR 0044](docs/adr/0044-the-claude-code-adapter-runs-on-the-host-with-a-run-owned-config-dir.md));
+it is refused when Tenaza is on, since Tenaza's hooks run only in a container.
+
 > [!WARNING]
 > `--network learn` (through its proxy) and `--network open` filter nothing, on any port. The agent can reach the Docker
 > host (`host.docker.internal`) and what listens on it, your LAN, other containers on the default
@@ -446,8 +496,10 @@ it with `crisol allow` or finds it with `--network learn`
 ### Credentials
 
 The Claude Code Adapter, the default, declares exactly one secret,
-`CLAUDE_CODE_OAUTH_TOKEN`, resolved from `crisol auth`'s Keychain entry below — run that first, or
-the Run fails before anything happens, naming it. A repo that needs another secret declares it by
+`CLAUDE_CODE_OAUTH_TOKEN`, resolved from `crisol auth`'s Keychain entry below — run that first — or,
+with no entry (and always off macOS, such as on a CI runner), from your shell's environment. With
+neither, the Run fails before anything happens, naming it
+([ADR 0042](docs/adr/0042-the-agent-token-resolves-from-the-keychain-then-the-environment.md)). A repo that needs another secret declares it by
 NAME, never by value, in the same `.crisol/config.toml`:
 
 ```toml
@@ -583,7 +635,10 @@ Brings back the branch of every Run that died without its Fetch-back, for exampl
 `kill -9` or a crash. A Run holds its own lock while it is alive, so recover never touches a live
 Run, and it skips a finished Run whose result says its Fetch-back completed: that branch is yours
 to merge, delete or move on, and recover never re-creates or reports it. For a dead Run, it first
-removes the Run's container, so the agent cannot keep writing to the Clone. Then it fetches the
+removes the Run's container, or with `--no-container` kills the agent's process groups, so the
+agent cannot keep writing to the Clone; it asks Docker only about Runs that used a container. A Run
+killed during an `--extract` turn gets nothing fetched back: its Clone's branch goes back to where
+the turn began and its result keeps its verdict. Otherwise it fetches the
 branch into the repo the Run came from, at the Clone's last commit, and settles its Run result: a
 Run killed before it wrote one gets a `not-converged`, `interrupted: …` result, so `status`,
 `crisol gc` and `--continue` treat it like any finished Run. Fetch-back moves the branch only from
@@ -682,7 +737,9 @@ The fields are only ever added within 0.x, never renamed or removed:
 ```
 
 `adapter` names which Adapter made this round — see [Continue a Run](#continue-a-run) for how a
-Continuation matches it.
+Continuation matches it. `model` is there only when `--model` named one, on this round or an
+earlier round it continues. `noContainer` is there, as `true`, only when the Run used the host as
+its Sandbox.
 `status` is `verified` once every declared Gate is green, `not-converged` (with
 `reason: "ceiling"`) if it never gets there within the ceiling (5 iterations or 60 minutes by
 default — see [The ceiling](#the-ceiling)), and `unverified` when no Gate is declared anywhere —
@@ -809,18 +866,26 @@ Crisol uses a small, strict vocabulary: **Run**, **Task**, **Sandbox**, **Clone*
 - [0038](docs/adr/0038-the-ceiling-and-a-signal-reach-every-step-before-the-first-turn.md): the wall clock starts once the Run holds its Slot, so the same budget bounds the Services' start, their health wait and the dependency install, which gets no limit of its own; the install races the interruption and the clock, the health wait checks both on every poll, and Service starts check between containers, never abandoning a `docker run` mid-create (amends 0030)
 - [0039](docs/adr/0039-fetch-back-moves-the-branch-only-from-where-the-round-began.md): Fetch-back fetches the Clone's objects, then moves the host branch with `git update-ref` against the sha the round began from, recorded in the Run lock as `roundStart` for `recover`, so an amended or rebased branch comes back and a host branch moved meanwhile is refused; a fast-forward is always taken, and a checked-out branch is still refused (amends 0020 and 0023)
 - [0040](docs/adr/0040-a-run-reads-crisol-from-its-base-commit.md): every `.crisol/` declaration a Run reads (Gates, `env` secrets, the repo Allowlist level, `services.yml`, the Project-layer Dockerfile, repo `--prompt` templates) is read as its `baseSha` commits it, so a Run cut from another branch gets that branch's declarations and an uncommitted host edit changes nothing; a one-shot template must now be a user-level file (amends 0016); a branch that changes `.crisol/config.toml`, `Dockerfile` or `services.yml` carries a warning, since a Run cut from it reads them (amended 2026-11-24, twice: the warning's scan runs from the Run's own `baseSha` to the branch tip on every path that fetches the branch back, and a removed file gets its own wording)
+- [0041](docs/adr/0041-a-run-can-use-the-host-as-its-sandbox-on-linux.md): `--no-container` makes the host the Sandbox (processes in the Clone, a trimmed environment, teardown by process group) and reports `network: "open"`; it refuses a wall level, Services and any Adapter that needs a mount, session store or event sink, and is required on Linux, where the container path is unsupported (amended 2026-12-03: the Clone is the only write path to the host repo only against an agent that stays in it)
+- [0042](docs/adr/0042-the-agent-token-resolves-from-the-keychain-then-the-environment.md): an Adapter-declared Secret resolves from the Keychain on macOS, then from the host environment; elsewhere from the environment alone
+- [0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md): `--continue --extract` sends one turn with no Gate and no iteration, keeping the Run's verdict and returning the agent's reply as `finalMessage` (amended 2026-12-02: the branch never moves on any exit, `result.json` keeps the judged verdict and model while the output reports the turn, and `crisol recover` discards what a killed turn committed; amended 2026-12-03: under `--no-container` the branch staying put holds only against an agent that stays in the Clone)
+- [0044](docs/adr/0044-the-claude-code-adapter-runs-on-the-host-with-a-run-owned-config-dir.md): under `--no-container` the Claude Code Adapter runs the host's `claude`, keeps its sessions in the Run's `sessions/` through `CLAUDE_CONFIG_DIR`, and is refused before a Clone when `claude` is not on `PATH` or Tenaza is on (extends 0041)
 
 ## Development
 
 ```sh
 bun install
-bun test               # the suite; needs a running Docker engine
+bun run test           # the suite, up to 8 files at once; needs a running Docker engine
 bun check              # typecheck
 bun run build          # dist/crisol for this Mac
 bun run build:release  # dist/crisol-darwin-arm64 and dist/crisol-darwin-x64
+bun run build:linux    # dist/crisol-linux-x64
 ```
 
 To run from source instead of a binary: `bun /path/to/crisol/src/cli.ts run …`.
+
+On Linux, `.github/workflows/linux.yml` runs every suite except the ones that need a container
+runtime, which it names; those drive a Docker engine that Crisol does not support there.
 
 The tests drive real `git` and real Docker against throwaway repos and a throwaway `CRISOL_HOME`.
 The suite names `--adapter fake`, the scripted stand-in, on every Run it starts through the CLI
@@ -830,7 +895,8 @@ The suite names `--adapter fake`, the scripted stand-in, on every Run it starts 
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`: it checks the tag against
 `package.json`'s `version`, compiles both macOS binaries and publishes them with a
-`checksums.txt` as a GitHub Release. It does not run `bun test`, since hosted runners have no
+`checksums.txt` as a GitHub Release. The `linux` job then adds `crisol-linux-x64`, with its own
+`checksums-linux.txt` so the formula's file is untouched, after running `--version` on it. It does not run `bun test`, since hosted runners have no
 Docker engine, so run the suite on the commit before tagging it. It builds with the Bun version
 in `.bun-version` and smoke-tests both binaries, the x64 one under Rosetta. This repo is its own
 Homebrew tap ([ADR 0036](docs/adr/0036-crisol-is-its-own-homebrew-tap.md)): once the release is
