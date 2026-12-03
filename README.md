@@ -875,7 +875,7 @@ Crisol uses a small, strict vocabulary: **Run**, **Task**, **Sandbox**, **Clone*
 
 ```sh
 bun install
-bun run test           # the suite, 8 files at once; needs a running Docker engine
+bun run test           # the suite, up to 8 files at once; needs a running Docker engine
 bun check              # typecheck
 bun run build          # dist/crisol for this Mac
 bun run build:release  # dist/crisol-darwin-arm64 and dist/crisol-darwin-x64

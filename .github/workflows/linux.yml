@@ -7,7 +7,8 @@ on:
 
 concurrency:
   group: linux-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to main keeps its own result, so two quick merges do not leave the first commit unchecked.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   no-container:

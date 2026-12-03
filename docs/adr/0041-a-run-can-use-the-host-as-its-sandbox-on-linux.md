@@ -98,5 +98,5 @@ inside the Clone. Under `--no-container` the agent runs as the user that started
 `--dangerously-skip-permissions`, so it can write the host repo by path, as it can any file that user
 can write. Nothing in this mode stops it. Fetch-back still moves only the branch, but that is what
 Crisol itself does, not a limit on the agent. The Clone's `origin` having no URL does not make the
-Clone self-contained either: its reflog records `clone: from <host path>`, so the README no longer
+Clone self-contained either: its reflog records `clone: from file://<host path>`, so the README no longer
 says nothing in it points back.
