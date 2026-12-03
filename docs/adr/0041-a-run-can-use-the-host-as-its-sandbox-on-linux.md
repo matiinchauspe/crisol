@@ -90,3 +90,13 @@ review of the host path found the gaps, and this is what holds now:
   still holds its output. A process that starts its own session still escapes.
 - **The mode is the Run's.** The Run result records `noContainer: true`, and a `--continue` of
   that Run stays on the host without the flag.
+
+### Amended 2026-12-03: the Clone is the only write path only against an agent that stays in it
+
+"The Clone is still the only write path to the host repo" holds only against an agent that stays
+inside the Clone. Under `--no-container` the agent runs as the user that started Crisol with
+`--dangerously-skip-permissions`, so it can write the host repo by path, as it can any file that user
+can write. Nothing in this mode stops it. Fetch-back still moves only the branch, but that is what
+Crisol itself does, not a limit on the agent. The Clone's `origin` having no URL does not make the
+Clone self-contained either: its reflog records `clone: from <host path>`, so the README no longer
+says nothing in it points back.

@@ -97,3 +97,12 @@ pre-flight, and so is a request for a container on a Run that began on the host,
 already states: "a Run is continued in the mode it began in". Recover now copies `noContainer` from
 the lock record, so a first round killed on the host is settled as a host-mode Run, and a later
 `--continue` stays on the host.
+
+### Amended 2026-12-03: the extraction invariant holds against an agent that stays in the Clone
+
+"Every rule here holds in both modes" is true of what Crisol does, not of what the agent can do. In
+a container the agent can only reach the Clone, so the branch staying put is a guarantee. Under
+`--no-container` the agent runs as the user and can write the host repo by path (ADR 0041,
+amended 2026-12-03), so the host branch staying put, and the Clone staying level with it, hold
+only against an agent that stays inside the Clone. An extraction turn there that commits to the
+host repo directly is not put back.

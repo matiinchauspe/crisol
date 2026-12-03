@@ -12,7 +12,8 @@ _Avoid_: Job, execution, invocation
 A Run taken up again after its Run result, on its own Clone and agent session, with a new request
 as its input. It rewrites the Run result and never creates another branch.
 With `--extract` it is an **extraction turn**: no Gate runs, the branch never moves, and the Run
-result keeps its verdict unless the turn ends short, when it reports how.
+result keeps the verdict of the last round a Gate judged, even when the turn ends short; only
+the CLI output reports how it ended.
 _Avoid_: Resume (what an Adapter does between iterations), Retry, Rerun (those start from scratch)
 
 **Task**:
