@@ -5,17 +5,17 @@
 class Crisol < Formula
   desc "Run one Task in a container, unattended, and get back exactly one branch"
   homepage "https://github.com/matiinchauspe/crisol"
-  version "0.3.0"
+  version "0.3.1"
   license "MIT"
 
   depends_on :macos
 
   if Hardware::CPU.arm?
     url "https://github.com/matiinchauspe/crisol/releases/download/v#{version}/crisol-darwin-arm64"
-    sha256 "c091c29a0921246772cee94b860299e2fbf91e7fe97b5b89e96002ad25600c68"
+    sha256 "5aac30a49c6dd2bf931b372518ee5ce8d91960e2e79adb951630485d9910b7b5"
   else
     url "https://github.com/matiinchauspe/crisol/releases/download/v#{version}/crisol-darwin-x64"
-    sha256 "d12e225244c13f6065dc8f4cef6344b9e7daa25432dcc27e124bb2f46f09652f"
+    sha256 "a8039a7376e3bdefdd712e61e4288eb947e15cd54654a5678d2de7ac10770ef3"
   end
 
   def install
