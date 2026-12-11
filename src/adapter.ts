@@ -33,6 +33,7 @@ export interface AdapterContext {
   /** `~/.crisol/instructions.md`, when present; the global `~/.claude/CLAUDE.md` never reaches a Run. */
   instructions?: string;
   model?: string;
+  noProjectSettings?: true;
 }
 
 export interface Adapter {
@@ -41,6 +42,11 @@ export interface Adapter {
    * that implements `continueSession` without one.
    */
   readonly name?: string;
+  /**
+   * Set only by an Adapter that obeys `AdapterContext.noProjectSettings` on every turn. A Run asked
+   * for that and given an Adapter without this is refused, because it would load the checkout's config.
+   */
+  readonly canIgnoreProjectSettings?: true;
   /**
    * `projectImage` is the resolved Project layer's tag; the Agent layer, if any, builds `FROM` it.
    * `host` is set when the Run has no container: declare only what a host process can use, or throw

@@ -29,7 +29,7 @@ import { CLAUDE_TOKEN_SECRET_NAME } from "./secret-store";
 
 const USAGE =
   'Usage: crisol run ("<task>"... | --file <md>) [--context <md>]... [--prompt <name>] [--json | --detach] [--base <ref>] [--name <branch> | --continue <branch> [--extract]] [--gate <cmd>]... ' +
-  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--adapter <fake|claude-code>] [--model <id>]";
+  "[--max-iterations <n>] [--timeout <minutes>] [--network <allowlist|learn|open>] [--no-container] [--no-project-settings] [--adapter <fake|claude-code>] [--model <id>]";
 
 const ALLOW_USAGE = "Usage: crisol allow <host> [--repo]";
 
@@ -96,6 +96,7 @@ interface ParsedRunArgs {
   /** Absent unless given, so `--no-container` can tell an explicit wall from the default. */
   network?: NetworkMode;
   noContainer: boolean;
+  noProjectSettings: boolean;
   adapterName?: AdapterName;
   model?: string;
 }
@@ -162,6 +163,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
   let timeoutMinutes: number | undefined;
   let network: NetworkMode | undefined;
   let noContainer = false;
+  let noProjectSettings = false;
   let adapterName: AdapterName | undefined;
   let model: string | undefined;
 
@@ -207,6 +209,8 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
       i++;
     } else if (arg === "--no-container") {
       noContainer = true;
+    } else if (arg === "--no-project-settings") {
+      noProjectSettings = true;
     } else if (arg === "--adapter") {
       adapterName = readAdapterFlagValue(argv, i + 1);
       i++;
@@ -284,6 +288,7 @@ function parseRunArgs(argv: string[]): ParsedRunArgs {
     timeoutMinutes,
     network,
     noContainer,
+    noProjectSettings,
     adapterName,
     model,
   };
@@ -702,6 +707,7 @@ async function main(argv: string[]): Promise<number> {
     network: args.network,
     // Absent without the flag, so a Continuation inherits its Run's mode rather than requesting a container.
     noContainer: args.noContainer ? true : undefined,
+    noProjectSettings: args.noProjectSettings ? true : undefined,
     adapter: adapterName !== undefined ? createAdapter(adapterName) : undefined,
     model: args.model,
     adapterByName: createAdapter,

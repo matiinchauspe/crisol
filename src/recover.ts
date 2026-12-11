@@ -52,6 +52,7 @@ export function readRunLockRecord(id: string, home: string): RunLockRecord | und
       ...(typeof record.adapter === "string" ? { adapter: record.adapter } : {}),
       ...(typeof record.model === "string" ? { model: record.model } : {}),
       ...(record.noContainer === true ? { noContainer: true as const } : {}),
+      ...(record.noProjectSettings === true ? { noProjectSettings: true as const } : {}),
       ...(record.extract === true ? { extract: true as const } : {}),
       ...(typeof record.roundStart === "string" || record.roundStart === null ? { roundStart: record.roundStart } : {}),
     };
@@ -96,6 +97,7 @@ function interruptedFirstRound(id: string, record: RunLockRecord): RunResult | u
     ...(record.adapter !== undefined ? { adapter: record.adapter } : {}),
     ...(record.model !== undefined ? { model: record.model } : {}),
     ...(record.noContainer ? { noContainer: true as const } : {}),
+    ...(record.noProjectSettings ? { noProjectSettings: true as const } : {}),
     iterations: 0,
     gates: [],
     network: record.network,
@@ -117,6 +119,7 @@ function interruptedContinuation(result: RunResult): RunResult {
     ...(result.adapter !== undefined ? { adapter: result.adapter } : {}),
     ...(result.model !== undefined ? { model: result.model } : {}),
     ...(result.noContainer ? { noContainer: true as const } : {}),
+    ...(result.noProjectSettings ? { noProjectSettings: true as const } : {}),
     iterations: result.iterations,
     gates: result.gates,
     network: result.network,
