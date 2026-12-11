@@ -266,6 +266,50 @@ describe("crisol run --no-project-settings", () => {
     }
   }, 120_000);
 
+  test("a killed --continue that added the flag keeps it through `crisol recover`, and a later --continue without it still carries it", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    const claude = stub();
+    const gatePid = path.join(home.path, "gate.pid");
+    try {
+      const first = await runCli(["run", "say hello", ...RUN, "--name", "late-flag", "--gate", "true"], {
+        cwd: repo.path,
+        home: home.path,
+        env: claude.env,
+      });
+      expect(first.exitCode).toBe(0);
+      const id = onlyRunId(home.path);
+      expect(readResult(id, home.path)).not.toHaveProperty("noProjectSettings");
+
+      const cli = startCli(
+        ["run", "more", "--continue", "late-flag", "--no-container", "--no-project-settings", "--gate", `echo $$ > ${gatePid}; sleep 120`],
+        { cwd: repo.path, home: home.path, env: claude.env },
+      );
+      await waitFor(() => existsSync(gatePid) && readFileSync(gatePid, "utf8").trim() !== "");
+      process.kill(cli.proc.pid, "SIGKILL");
+      await cli.finished();
+
+      const recovered = await runCli(["recover"], { cwd: repo.path, home: home.path, env: claude.env });
+      expect(recovered.exitCode).toBe(0);
+      expect(readResult(id, home.path)).toMatchObject({ status: "not-converged", noProjectSettings: true });
+
+      const continued = await runCli(["run", "finish it", "--continue", "late-flag", "--no-container", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+        env: claude.env,
+      });
+      expect(continued.exitCode).toBe(0);
+      expect(JSON.parse(continued.stdout)).toMatchObject({ status: "verified", noProjectSettings: true });
+      const resumed = claude.invocations().at(-1)!;
+      expect(resumed).toContain("--resume");
+      expect(resumed).toContain("--setting-sources user --strict-mcp-config");
+    } finally {
+      claude.cleanup();
+      home.cleanup();
+      repo.cleanup();
+    }
+  }, 120_000);
+
   test("an Adapter that cannot honour it refuses the Run before any Clone exists, naming the flag", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();

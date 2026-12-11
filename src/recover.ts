@@ -108,8 +108,11 @@ function interruptedFirstRound(id: string, record: RunLockRecord): RunResult | u
   };
 }
 
-/** The field list deliberately omits the stale `finalMessage`. */
-function interruptedContinuation(result: RunResult): RunResult {
+/**
+ * The field list deliberately omits the stale `finalMessage`. The dead round may have added
+ * `--no-project-settings` to a Run that began without it, which only its lock record knows.
+ */
+function interruptedContinuation(result: RunResult, record: RunLockRecord): RunResult {
   return {
     run: result.run,
     branch: result.branch,
@@ -119,7 +122,7 @@ function interruptedContinuation(result: RunResult): RunResult {
     ...(result.adapter !== undefined ? { adapter: result.adapter } : {}),
     ...(result.model !== undefined ? { model: result.model } : {}),
     ...(result.noContainer ? { noContainer: true as const } : {}),
-    ...(result.noProjectSettings ? { noProjectSettings: true as const } : {}),
+    ...(result.noProjectSettings || record.noProjectSettings ? { noProjectSettings: true as const } : {}),
     iterations: result.iterations,
     gates: result.gates,
     network: result.network,
@@ -152,7 +155,7 @@ function settleResult(id: string, home: string, record: RunLockRecord): void {
   const result = readStoredResult(id, home);
   let settled: RunResult | undefined;
   if (result === undefined) settled = interruptedFirstRound(id, record);
-  else if (resultIsStale(id, home, result)) settled = interruptedContinuation(result);
+  else if (resultIsStale(id, home, result)) settled = interruptedContinuation(result, record);
   else if (!result.fetchBack) settled = { ...result, fetchBack: true };
   if (settled !== undefined) {
     settled.warnings = [...new Set([...settled.warnings, ...crisolWarningsSinceBase(id, home, record, result)])];
