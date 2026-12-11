@@ -131,6 +131,8 @@ export interface RunResult {
   adapter?: string;
   /** The model this round asked the Adapter for. Absent when none was named, so the agent CLI chose its default. */
   model?: string;
+  /** A Continuation keeps it. */
+  noProjectSettings?: true;
   /** Set when the Run used the host as its Sandbox; a Continuation keeps it. */
   noContainer?: true;
   iterations: number;
@@ -181,6 +183,7 @@ export interface RunLockRecord {
   adapter?: string;
   model?: string;
   noContainer?: true;
+  noProjectSettings?: true;
   extract?: true;
   /**
    * The host branch's sha when the round began, `null` if it did not exist. Fetch-back overwrites
@@ -216,6 +219,12 @@ export interface RunOptions extends TaskInput {
    * wall: the Run result reports `network: "open"`, whatever `network` says.
    */
   noContainer?: boolean;
+  /**
+   * A Run over code you do not trust must never load that code's agent config. A Continuation keeps
+   * it from the Run it takes up. An Adapter that cannot honour it refuses the Run before any Clone
+   * exists.
+   */
+  noProjectSettings?: boolean;
   /** Defaults to the login Keychain then the host environment, which a test must never touch. */
   secretStore?: SecretStore;
   /** Called once if every Slot is taken and the Run starts waiting for one. */
@@ -569,6 +578,7 @@ interface PreparedRun {
   allowlist: AllowlistEntry[];
   services: ServiceSpec[];
   noContainer: boolean;
+  noProjectSettings: boolean;
   network: NetworkMode;
   continued?: ContinuedRun;
   extract: boolean;
@@ -586,6 +596,7 @@ interface ContinuedRun {
   adapterName?: string;
   model?: string;
   noContainer: boolean;
+  noProjectSettings: boolean;
   roundStart: string | null;
   result: RunResult;
 }
@@ -693,6 +704,7 @@ function findContinuedRun(hostRepoPath: string, home: string, branch: string): C
     adapterName: ownerResult.adapter,
     model: ownerResult.model,
     noContainer: ownerResult.noContainer === true,
+    noProjectSettings: ownerResult.noProjectSettings === true,
     roundStart,
     result: ownerResult,
   };
@@ -828,6 +840,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   if (noContainer && options.network !== undefined && options.network !== "open") {
     throw new Error(`This Run has no container and so no network wall; --network ${options.network} cannot be enforced.`);
   }
+  const noProjectSettings = options.noProjectSettings === true || continued?.noProjectSettings === true;
   const network = networkOf(noContainer, options.network);
 
   // Only a wall enforces the levels, so only an allowlist Run reads them: a bad line in one fails
@@ -862,6 +875,12 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
       assertPreambleNamesGates(preamble, gates);
       prompt = buildPrompt(preamble, resolved);
     }
+  }
+  if (noProjectSettings && adapter.canIgnoreProjectSettings !== true) {
+    throw new Error(
+      `The ${adapter.name ?? "given"} Adapter cannot start the agent without the checkout's agent config, ` +
+        "so --no-project-settings cannot be honoured; the Run was not started.",
+    );
   }
   const preStart = adapter.declarePreStart(projectLayer.tag, noContainer);
   if (noContainer) assertHostCanRun(adapter, preStart);
@@ -905,6 +924,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     allowlist,
     services,
     noContainer,
+    noProjectSettings,
     network,
     continued,
     extract: continued !== undefined && options.extract === true,
@@ -925,6 +945,7 @@ function roundRecord(prepared: PreparedRun): RoundRecord {
     ...(prepared.adapter.name !== undefined ? { adapter: prepared.adapter.name } : {}),
     ...(prepared.model !== undefined ? { model: prepared.model } : {}),
     ...(prepared.noContainer ? { noContainer: true as const } : {}),
+    ...(prepared.noProjectSettings ? { noProjectSettings: true as const } : {}),
     ...(prepared.extract ? { extract: true as const } : {}),
     roundStart: prepared.continued?.roundStart ?? null,
   };
@@ -1169,6 +1190,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     allowlist,
     services,
     noContainer,
+    noProjectSettings,
     continued,
     model,
   } = prepared;
@@ -1585,7 +1607,18 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       throwIfStopped(clock);
 
       try {
-        await untilStopped(converge({ sandbox, repoPath: clonePath, hostRepoPath, prompt, instructions, model }, clock), clock);
+        await untilStopped(converge(
+          {
+            sandbox,
+            repoPath: clonePath,
+            hostRepoPath,
+            prompt,
+            instructions,
+            model,
+            ...(noProjectSettings ? { noProjectSettings: true as const } : {}),
+          },
+          clock,
+        ), clock);
       } catch (error) {
         if (!(error instanceof CeilingReached)) throw error;
         status = "not-converged";
@@ -1746,6 +1779,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       ...(adapter.name !== undefined ? { adapter: adapter.name } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(noContainer ? { noContainer: true as const } : {}),
+      ...(noProjectSettings ? { noProjectSettings: true as const } : {}),
       iterations: verdict.iterations,
       gates: verdict.gates,
       network: networkMode,

@@ -147,6 +147,17 @@ export function buildAgentLayerSpec(options: {
 
 const CLAUDE_CLI_FLAGS = ["--dangerously-skip-permissions", "--output-format", "json"];
 
+/**
+ * `.claude/settings*.json` of the checkout can carry hooks, `env` and `apiKeyHelper`, and its
+ * `.mcp.json` servers start unasked under this CLI's permission bypass: all of it runs with the
+ * Run's token. `user` keeps what Crisol itself wrote there (attribution off, Tenaza's hooks).
+ */
+const NO_PROJECT_SETTINGS_FLAGS = ["--setting-sources", "user", "--strict-mcp-config"];
+
+function projectSettingsArgs(noProjectSettings: boolean | undefined): string[] {
+  return noProjectSettings === true ? NO_PROJECT_SETTINGS_FLAGS : [];
+}
+
 /** Sent on a resume too: a resumed session otherwise reverts to the CLI's default, not the model the Run named. */
 function modelArgs(model: string | undefined): string[] {
   return model !== undefined ? ["--model", model] : [];
@@ -158,6 +169,7 @@ export interface BuildLaunchArgsOptions {
   /** Chosen before launch, so Tenaza can label the session before the agent's first hook fires. */
   sessionId?: string;
   model?: string;
+  noProjectSettings?: boolean;
 }
 
 /**
@@ -165,8 +177,8 @@ export interface BuildLaunchArgsOptions {
  * `instructions` ride on launch only: a resumed session already carries them in its history.
  */
 export function buildLaunchArgs(options: BuildLaunchArgsOptions): string[] {
-  const { binary, instructions, sessionId, model } = options;
-  const args = [binary, "-p", ...CLAUDE_CLI_FLAGS, ...modelArgs(model)];
+  const { binary, instructions, sessionId, model, noProjectSettings } = options;
+  const args = [binary, "-p", ...CLAUDE_CLI_FLAGS, ...modelArgs(model), ...projectSettingsArgs(noProjectSettings)];
   if (sessionId !== undefined) {
     args.push("--session-id", sessionId);
   }
@@ -180,12 +192,21 @@ export interface BuildResumeArgsOptions {
   binary: string;
   sessionId: string;
   model?: string;
+  noProjectSettings?: boolean;
 }
 
 /** The feedback goes over stdin too: it carries a Gate's whole output. */
 export function buildResumeArgs(options: BuildResumeArgsOptions): string[] {
-  const { binary, sessionId, model } = options;
-  return [binary, "-p", "--resume", sessionId, ...CLAUDE_CLI_FLAGS, ...modelArgs(model)];
+  const { binary, sessionId, model, noProjectSettings } = options;
+  return [
+    binary,
+    "-p",
+    "--resume",
+    sessionId,
+    ...CLAUDE_CLI_FLAGS,
+    ...modelArgs(model),
+    ...projectSettingsArgs(noProjectSettings),
+  ];
 }
 
 interface ClaudeCliResult {
@@ -269,6 +290,7 @@ const LABELLABLE_PATH = /^\S+$/;
 /** One instance per Run: `launch`, `continueSession` and `resumeWithFeedback` share its session id. */
 export class ClaudeCodeAdapter implements Adapter {
   readonly name = "claude-code";
+  readonly canIgnoreProjectSettings = true as const;
   private readonly binary: string;
   private readonly hostVersion: () => string;
   private readonly tenazaHome: string;
@@ -349,7 +371,13 @@ export class ClaudeCodeAdapter implements Adapter {
       sessionId = crypto.randomUUID();
       await this.labelProject(ctx, sessionId);
     }
-    const args = buildLaunchArgs({ binary: this.binary, instructions: ctx.instructions, sessionId, model: ctx.model });
+    const args = buildLaunchArgs({
+      binary: this.binary,
+      instructions: ctx.instructions,
+      sessionId,
+      model: ctx.model,
+      noProjectSettings: ctx.noProjectSettings,
+    });
     const result = await ctx.sandbox.exec(args, ctx.prompt);
     if (result.exitCode !== 0) {
       throw turnFailure(this.binary, result);
@@ -395,7 +423,12 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private async resume(ctx: AdapterContext, sessionId: string, message: string): Promise<string | undefined> {
-    const args = buildResumeArgs({ binary: this.binary, sessionId, model: ctx.model });
+    const args = buildResumeArgs({
+      binary: this.binary,
+      sessionId,
+      model: ctx.model,
+      noProjectSettings: ctx.noProjectSettings,
+    });
     const result = await ctx.sandbox.exec(args, message);
     if (result.exitCode !== 0) {
       throw turnFailure(this.binary, result);
