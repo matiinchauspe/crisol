@@ -3,12 +3,18 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildLaunchArgs, buildResumeArgs } from "../src/adapters/claude-code";
-import { runRepoPath } from "../src/paths";
+import { runRepoPath, runResultPath } from "../src/paths";
 import { runCli } from "./support/cli";
 import { createTempHome } from "./support/crisolHome";
 import { commitFiles, createFixtureRepo } from "./support/fixtureRepo";
 import { startCli, waitFor } from "./support/liveCli";
 import { onlyRunId, readResult, runIds } from "./support/runState";
+
+function branches(repoPath: string): string {
+  return Bun.spawnSync(["git", "-C", repoPath, "for-each-ref", "refs/heads", "--format=%(refname) %(objectname)"], {
+    stdout: "pipe",
+  }).stdout.toString("utf8");
+}
 
 const SETTINGS_FLAGS = ["--setting-sources", "user", "--strict-mcp-config"];
 
@@ -314,6 +320,7 @@ describe("crisol run --no-project-settings", () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     try {
+      const branchesBefore = branches(repo.path);
       const result = await runCli(["run", "x", "--adapter", "fake", "--no-container", "--no-project-settings", "--json"], {
         cwd: repo.path,
         home: home.path,
@@ -323,6 +330,56 @@ describe("crisol run --no-project-settings", () => {
       expect(result.stderr).toContain("--no-project-settings");
       expect(result.stderr).toContain("fake");
       expect(runIds(home.path)).toEqual([]);
+      expect(branches(repo.path)).toBe(branchesBefore);
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("--detach refuses it the same way: no Run id is minted and the host repo is untouched", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const branchesBefore = branches(repo.path);
+      const result = await runCli(["run", "x", "--adapter", "fake", "--no-container", "--no-project-settings", "--detach"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("--no-project-settings");
+      expect(runIds(home.path)).toEqual([]);
+      expect(branches(repo.path)).toBe(branchesBefore);
+    } finally {
+      home.cleanup();
+      repo.cleanup();
+    }
+  });
+
+  test("a --continue whose inherited Adapter cannot honour it refuses, and the Run it continues is left as it was", async () => {
+    const home = createTempHome();
+    const repo = createFixtureRepo();
+    try {
+      const first = await runCli(["run", "x", "--adapter", "fake", "--no-container", "--name", "fake-run", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+      expect(first.exitCode).toBe(0);
+      const id = onlyRunId(home.path);
+      const resultBefore = readFileSync(runResultPath(id, home.path), "utf8");
+      const branchesBefore = branches(repo.path);
+
+      const result = await runCli(["run", "more", "--continue", "fake-run", "--no-container", "--no-project-settings", "--gate", "true", "--json"], {
+        cwd: repo.path,
+        home: home.path,
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("--no-project-settings");
+      expect(runIds(home.path)).toEqual([id]);
+      expect(readFileSync(runResultPath(id, home.path), "utf8")).toBe(resultBefore);
+      expect(branches(repo.path)).toBe(branchesBefore);
     } finally {
       home.cleanup();
       repo.cleanup();
