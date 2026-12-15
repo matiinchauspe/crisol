@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AdapterContext } from "../src/adapter";
 import { ClaudeCodeAdapter, buildAgentLayerDockerfile, buildAgentLayerSpec } from "../src/adapters/claude-code";
+import { agentEntryArgv } from "../src/agent-entry";
 import { contentHash, ensureDefaultProjectImage, ensureImageFromDockerfile, type ExecResult, type Sandbox } from "../src/docker";
 import { discoverGitRoot } from "../src/git";
 import { runLogPath, runRepoPath, runSessionIdPath } from "../src/paths";
@@ -173,15 +174,19 @@ describe("ClaudeCodeAdapter.declarePreStart reads the host's Tenaza home", () =>
   });
 });
 
+/** Records the agent's own argv with the token entry around it taken off, so a call reads as the command it runs. */
 function recordingSandbox(stdout: (cmd: string[]) => string): { sandbox: Sandbox; calls: { cmd: string[]; stdin?: string }[] } {
   const calls: { cmd: string[]; stdin?: string }[] = [];
+  const entry = agentEntryArgv([]);
   const sandbox: Sandbox = {
     containerId: "fake",
     mounts: [],
-    async exec(cmd: string[], stdin?: string): Promise<ExecResult> {
+    async exec(argv: string[], stdin?: string): Promise<ExecResult> {
+      const cmd = entry.every((part, i) => argv[i] === part) ? argv.slice(entry.length) : argv;
       calls.push({ cmd, stdin });
       return { exitCode: 0, stdout: stdout(cmd), stderr: "" };
     },
+    async reap() {},
     async stop() {
       return { ok: true, stderr: "" };
     },
@@ -190,7 +195,7 @@ function recordingSandbox(stdout: (cmd: string[]) => string): { sandbox: Sandbox
 }
 
 function context(sandbox: Sandbox, hostRepoPath: string): AdapterContext {
-  return { sandbox, repoPath: "/clone", hostRepoPath, prompt: "fix the bug" };
+  return { sandbox, repoPath: "/clone", hostRepoPath, prompt: "fix the bug", adapterSecrets: { [CLAUDE_TOKEN_SECRET_NAME]: "stand-in-token" } };
 }
 
 describe("ClaudeCodeAdapter.launch labels the session with its project before the agent starts", () => {

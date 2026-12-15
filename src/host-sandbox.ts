@@ -43,8 +43,8 @@ export interface StartHostSandboxOptions {
   cwd: string;
   /** Visible in `ps`, so never a secret. */
   env: Record<string, string>;
+  /** Read from this process's env, as a container's bare `-e NAME` reads docker's. */
   secretEnvNames?: readonly string[];
-  secretEnv?: Record<string, string>;
   /** Where the live process groups are kept, for `crisol recover` to end them if Crisol dies first. */
   groupsFile?: string;
 }
@@ -56,7 +56,7 @@ function hostEnv(options: StartHostSandboxOptions): Record<string, string> {
   }
   Object.assign(env, options.env);
   for (const name of options.secretEnvNames ?? []) {
-    const value = options.secretEnv?.[name] ?? process.env[name];
+    const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
   return env;
@@ -99,7 +99,7 @@ function groupAlive(pgid: number): boolean {
 export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
   const env = hostEnv(options);
   // Kept past the command's own exit, as a container keeps what `docker exec` left running until
-  // it is removed: only `stop` ends a command's children.
+  // it is removed: only `reap` and `stop` end a command's children.
   const groups = new Map<number, Bun.Subprocess>();
   let stopped = false;
   // Best-effort: losing the record costs only a recover that cannot end what a dead Run left.
@@ -109,6 +109,21 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
       if (groups.size === 0) rmSync(options.groupsFile, { force: true });
       else writeFileSync(options.groupsFile, JSON.stringify([...groups.keys()]));
     } catch {}
+  };
+
+  // A process that starts its own session escapes its group; only a container would hold it.
+  const killGroups = (): void => {
+    for (const [pgid, proc] of groups) {
+      try {
+        process.kill(-pgid, "SIGKILL");
+      } catch {
+        try {
+          proc.kill("SIGKILL");
+        } catch {}
+      }
+    }
+    groups.clear();
+    recordGroups();
   };
 
   return {
@@ -149,20 +164,12 @@ export function startHostSandbox(options: StartHostSandboxOptions): Sandbox {
         }
       }
     },
+    async reap(): Promise<void> {
+      killGroups();
+    },
     async stop(): Promise<StopResult> {
       stopped = true;
-      // A process that starts its own session escapes its group; only a container would hold it.
-      for (const [pgid, proc] of groups) {
-        try {
-          process.kill(-pgid, "SIGKILL");
-        } catch {
-          try {
-            proc.kill("SIGKILL");
-          } catch {}
-        }
-      }
-      groups.clear();
-      recordGroups();
+      killGroups();
       return { ok: true, stderr: "" };
     },
   };

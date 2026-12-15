@@ -5,6 +5,7 @@ import type { PreStartDeclaration } from "../src/adapter";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code";
 import { runLogPath, runRepoPath, runSessionIdPath } from "../src/paths";
 import { runFanOut } from "../src/run";
+import { CLAUDE_TOKEN_SECRET_NAME } from "../src/secret-store";
 import type { RunResult } from "../src/run";
 import { runCli } from "./support/cli";
 import { createTempHome } from "./support/crisolHome";
@@ -37,7 +38,7 @@ fi
 /** The real Adapter's session handling on the Project layer, so no Claude Code is installed. */
 class ScriptedClaudeCodeAdapter extends ClaudeCodeAdapter {
   override declarePreStart(): PreStartDeclaration {
-    return { envNames: [], mounts: [] };
+    return { envNames: [CLAUDE_TOKEN_SECRET_NAME], mounts: [] };
   }
 }
 
@@ -142,6 +143,12 @@ describe('crisol run "a" "b" "c" — independent Runs from one base', () => {
         // shared between them would be overwritten before any Run resumes.
         gates: ["sleep 3 && grep -qx ok GATE_TARGET.txt"],
         buildAdapter: () => new ScriptedClaudeCodeAdapter({ binary: "./fake-claude", hostVersion: () => "0.0.0" }),
+        secretStore: {
+          get: (name) => (name === CLAUDE_TOKEN_SECRET_NAME ? "fake-token" : undefined),
+          set: () => {
+            throw new Error("not expected to be called in this test");
+          },
+        },
       });
 
       const results = settled.map((outcome) => {

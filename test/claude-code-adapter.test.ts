@@ -12,6 +12,7 @@ import {
   parseCliOutput,
   parseClaudeVersionOutput,
 } from "../src/adapters/claude-code";
+import { agentEntryArgv } from "../src/agent-entry";
 import { CLAUDE_TOKEN_SECRET_NAME } from "../src/secret-store";
 import { TENAZA_RELEASE } from "../src/tenaza";
 import type { ExecResult, Sandbox, StopResult } from "../src/docker";
@@ -198,6 +199,7 @@ function fakeSandbox(responses: string[]): { sandbox: Sandbox; calls: string[][]
     async stop(): Promise<StopResult> {
       return { ok: true, stderr: "" };
     },
+    async reap(): Promise<void> {},
   };
   return { sandbox, calls, stdins };
 }
@@ -207,7 +209,7 @@ function missingTenazaHome(): string {
 }
 
 function fakeContext(sandbox: Sandbox, prompt = "fix the bug"): AdapterContext {
-  return { sandbox, repoPath: "/clone", hostRepoPath: "/host", prompt };
+  return { sandbox, repoPath: "/clone", hostRepoPath: "/host", prompt, adapterSecrets: { [CLAUDE_TOKEN_SECRET_NAME]: "tok" } };
 }
 
 describe("ClaudeCodeAdapter.declarePreStart", () => {
@@ -228,15 +230,23 @@ describe("ClaudeCodeAdapter.declarePreStart", () => {
 });
 
 describe("ClaudeCodeAdapter.launch / resumeWithFeedback (ticket 14, fake Sandbox — never the real agent)", () => {
-  test("launch execs the binary directly (no shell), hands the prompt over stdin", async () => {
+  test("launch execs the binary behind the token entry, with the token line then the prompt over stdin", async () => {
     const { sandbox, calls, stdins } = fakeSandbox([JSON.stringify({ session_id: "sess-aaa", result: "ok" })]);
     const adapter = new ClaudeCodeAdapter({ binary: "fake-claude", hostVersion: () => "9.9.9" });
     const prompt = `do the thing\n${"x".repeat(200 * 1024)}`;
 
     await adapter.launch(fakeContext(sandbox, prompt));
 
-    expect(calls).toEqual([["fake-claude", "-p", "--dangerously-skip-permissions", "--output-format", "json"]]);
-    expect(stdins).toEqual([prompt]);
+    expect(calls).toEqual([agentEntryArgv(["fake-claude", "-p", "--dangerously-skip-permissions", "--output-format", "json"])]);
+    expect(stdins).toEqual([`tok\n${prompt}`]);
+  });
+
+  test("launch throws when the Run handed no token, before any exec", async () => {
+    const { sandbox, calls } = fakeSandbox([JSON.stringify({ session_id: "sess-aaa" })]);
+    const adapter = new ClaudeCodeAdapter({ binary: "fake-claude", hostVersion: () => "9.9.9" });
+
+    await expect(adapter.launch({ ...fakeContext(sandbox), adapterSecrets: {} })).rejects.toThrow(CLAUDE_TOKEN_SECRET_NAME);
+    expect(calls).toEqual([]);
   });
 
   test("resumeWithFeedback reuses the SAME session id launch captured — the ticket's own red Gate", async () => {
@@ -253,7 +263,7 @@ describe("ClaudeCodeAdapter.launch / resumeWithFeedback (ticket 14, fake Sandbox
     const resumeArgs = calls[1]!;
     expect(resumeArgs).toContain("--resume");
     expect(resumeArgs[resumeArgs.indexOf("--resume") + 1]).toBe("sess-aaa");
-    expect(stdins[1]).toBe("Gate failed: bun test\n\nFAIL");
+    expect(stdins[1]).toBe("tok\nGate failed: bun test\n\nFAIL");
   });
 
   test("launch and resumeWithFeedback each resolve with that turn's `result`, verbatim (ticket 20)", async () => {
@@ -285,6 +295,7 @@ describe("ClaudeCodeAdapter.launch / resumeWithFeedback (ticket 14, fake Sandbox
       async stop(): Promise<StopResult> {
         return { ok: true, stderr: "" };
       },
+      async reap(): Promise<void> {},
     };
     const adapter = new ClaudeCodeAdapter({ binary: "fake-claude", hostVersion: () => "9.9.9" });
     await expect(adapter.launch(fakeContext(sandbox))).rejects.toThrow(/auth error/);
@@ -338,6 +349,7 @@ function sandboxAnswering(result: ExecResult): Sandbox {
     async stop(): Promise<StopResult> {
       return { ok: true, stderr: "" };
     },
+    async reap(): Promise<void> {},
   };
 }
 
@@ -480,10 +492,10 @@ describe("ClaudeCodeAdapter.continueSession (ticket 21, fake Sandbox — never t
     await adapter.resumeWithFeedback(fakeContext(sandbox), "Gate failed: bun test");
 
     expect(calls).toEqual([
-      ["fake-claude", "-p", "--resume", "sess-kept", "--dangerously-skip-permissions", "--output-format", "json"],
-      ["fake-claude", "-p", "--resume", "sess-kept", "--dangerously-skip-permissions", "--output-format", "json"],
+      agentEntryArgv(["fake-claude", "-p", "--resume", "sess-kept", "--dangerously-skip-permissions", "--output-format", "json"]),
+      agentEntryArgv(["fake-claude", "-p", "--resume", "sess-kept", "--dangerously-skip-permissions", "--output-format", "json"]),
     ]);
-    expect(stdins).toEqual(["rename it, please", "Gate failed: bun test"]);
+    expect(stdins).toEqual(["tok\nrename it, please", "tok\nGate failed: bun test"]);
     expect(adapter.sessionId()).toBe("sess-kept");
   });
 });

@@ -10,7 +10,7 @@ export interface SecretStore {
   set(name: string, value: string): void;
 }
 
-/** The account `crisol auth` stores the Claude token under, and the name a real Adapter will declare in its `PreStartDeclaration.envNames`. */
+/** The account `crisol auth` stores the Claude token under, and the name the Claude Code Adapter declares. */
 export const CLAUDE_TOKEN_SECRET_NAME = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /** One Keychain entry per secret name, all under this one Crisol-owned service — never the user's own `login` keychain entries for other apps. */

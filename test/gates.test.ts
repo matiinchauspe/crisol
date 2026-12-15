@@ -20,6 +20,7 @@ function fakeSandbox(results: Record<string, Partial<ExecResult>>): Sandbox {
       }
       return { exitCode: 0, stdout: "", stderr: "", ...scripted };
     },
+    async reap() {},
     async stop(): Promise<StopResult> {
       return { ok: true, stderr: "" };
     },
