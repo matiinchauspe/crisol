@@ -33,8 +33,17 @@ in the repo's `.crisol/prompts/`, then `~/.crisol/prompts/`, then Crisol's built
 _Avoid_: Prompt (the flag is `--prompt`, but what it names is a Template, not the prompt itself)
 
 **Sandbox**:
-The container a Run executes in, on its own internal network.
-_Avoid_: Container, VM (Sandbox is the domain term; "container" is the mechanism underneath it)
+Where a Run's agent, Dependency install and Gates execute: a container on its own internal network,
+or, under `--no-container`, the host itself with a trimmed environment and no network wall
+(ADR 0041).
+_Avoid_: Container, VM (Sandbox is the domain term; a container is one mechanism underneath it,
+the host is the other)
+
+**Dependency install**:
+The step that installs the Clone's dependencies with the repo's own package manager (`npm ci`,
+`bun install`, …) inside the Sandbox, before the first agent turn. It runs the checkout's
+lifecycle scripts and never sees the agent token.
+_Avoid_: Setup, bootstrap, build (it installs the dependencies and nothing else)
 
 **Sandbox block**:
 The `## Sandbox` section `crisol init` appends to a repo's agent instructions, declaring the two
