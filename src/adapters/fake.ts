@@ -1,5 +1,6 @@
 import { ProviderFailureError } from "../adapter";
 import type { Adapter, AdapterContext, PreStartDeclaration } from "../adapter";
+import { execWithToken } from "../agent-entry";
 
 /**
  * Test double for the agent: runs a script of shell commands inside the Sandbox
@@ -95,12 +96,21 @@ export const WIDEN_REPO_LEVEL_SCRIPT: readonly string[] = [
 ];
 
 /**
- * Commits the value the Sandbox holds for `name`, the only way a test outside the Sandbox sees what
- * reached the Adapter. The value is a test's throwaway, never a real credential.
+ * Written to a file the Run commits: the only way a test outside the Sandbox sees what reached the
+ * Adapter. The value is a test's throwaway, never a real credential.
  */
-function recordSecretScript(name: string): string[] {
+async function recordSecret(ctx: AdapterContext, name: string): Promise<void> {
   const file = `SECRET_SEEN_${name}.txt`;
-  return [`printf '%s' "$${name}" > ${file}`, `git add ${file}`, `git commit --quiet -m 'test: record the ${name} the Adapter received'`];
+  const value = ctx.adapterSecrets[name];
+  if (value === undefined) throw new Error(`The Run handed the FakeAdapter no ${name}.`);
+  const read = await execWithToken(ctx.sandbox, value, ["bash", "-c", `cat <&3 > ${file}`], "");
+  if (read.exitCode !== 0) throw new Error(`FakeAdapter could not read ${name} on fd 3: ${read.stderr.trim()}`);
+}
+
+function commitSecretsScript(names: readonly string[]): string[] {
+  if (names.length === 0) return [];
+  const files = names.map((name) => `SECRET_SEEN_${name}.txt`);
+  return [`git add ${files.join(" ")}`, "git commit --quiet -m 'test: record the secrets the Adapter received'"];
 }
 
 /** `--allow-empty` since resuming on the same model changes no file. */
@@ -161,7 +171,8 @@ export class FakeAdapter implements Adapter {
       throw new ProviderFailureError(this.providerFailure.category, this.providerFailure.message);
     }
     await this.runScript(ctx, this.launchScript);
-    await this.runScript(ctx, this.secretNames.flatMap(recordSecretScript));
+    for (const name of this.secretNames) await recordSecret(ctx, name);
+    await this.runScript(ctx, commitSecretsScript(this.secretNames));
     if (ctx.model !== undefined) await this.runScript(ctx, recordModelScript(ctx.model));
     this.session = `fake-${crypto.randomUUID()}`;
     if (this.sessionStore !== undefined) {

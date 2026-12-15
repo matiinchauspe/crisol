@@ -572,7 +572,7 @@ interface PreparedRun {
   adapter: Adapter;
   preStart: PreStartDeclaration;
   adapterSecretValues: Record<string, string>;
-  secretEnvNames: string[];
+  repoSecretNames: string[];
   image: string | undefined;
   proxyImage: string | undefined;
   allowlist: AllowlistEntry[];
@@ -827,8 +827,8 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   );
   const { cpus, memory } = resolveCapacityLimits(globalConfig);
 
-  const repoSecretNames = readRepoSecretNames(hostRepoPath, baseSha);
-  assertDeclaredSecretsPresent(repoSecretNames);
+  const declaredRepoSecretNames = readRepoSecretNames(hostRepoPath, baseSha);
+  assertDeclaredSecretsPresent(declaredRepoSecretNames);
 
   if (continued !== undefined && options.noContainer !== undefined && options.noContainer !== continued.noContainer) {
     throw new Error(
@@ -886,7 +886,8 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
   if (noContainer) assertHostCanRun(adapter, preStart);
   const secretStore = options.secretStore ?? defaultSecretStore();
   const adapterSecretValues = resolveAdapterSecretValues(secretStore, preStart.envNames);
-  const secretEnvNames = Array.from(new Set([...preStart.envNames, ...repoSecretNames]));
+  // The agent's token stays out of the install and the Gates even when the repo names it.
+  const repoSecretNames = declaredRepoSecretNames.filter((name) => !preStart.envNames.includes(name));
 
   // `options.ensureImage` is a test seam that bypasses both layers.
   const ensureImage = async (): Promise<string> => {
@@ -918,7 +919,7 @@ async function prepareRun(options: RunOptions, savedPrompt?: string, sharedInput
     adapter,
     preStart,
     adapterSecretValues,
-    secretEnvNames,
+    repoSecretNames,
     image,
     proxyImage,
     allowlist,
@@ -1184,7 +1185,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     adapter,
     preStart,
     adapterSecretValues,
-    secretEnvNames,
+    repoSecretNames,
     image,
     proxyImage,
     allowlist,
@@ -1340,10 +1341,12 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
     options.onWarning?.(warning);
   };
 
-  // Cleared before the await: a throw here leaves no message, not the prior turn's.
-  const runTurn = async (turn: Promise<string | void>, clock: WallClock): Promise<void> => {
+  // Cleared before the await: a throw here leaves no message, not the prior turn's. A thunk, so the
+  // turn starts only once the reap has ended what the install and the Gates left running.
+  const runTurn = async (ctx: AdapterContext, turn: () => Promise<string | void>, clock: WallClock): Promise<void> => {
     finalMessage = undefined;
-    const message = await turn;
+    await ctx.sandbox.reap();
+    const message = await turn();
     throwIfStopped(clock);
     keepTurn(message);
   };
@@ -1360,7 +1363,8 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       }
     }
     await runTurn(
-      continued !== undefined ? adapter.continueSession!(ctx, continued.sessionId, prompt) : adapter.launch(ctx),
+      ctx,
+      () => (continued !== undefined ? adapter.continueSession!(ctx, continued.sessionId, prompt) : adapter.launch(ctx)),
       clock,
     );
     iterations = 1;
@@ -1427,7 +1431,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
       // The feedback may be cut to a tail; the cut notice points the agent here, so the log must
       // hold the whole output.
       appendLog(logPath, `resuming with feedback for ${failure}: ${failureOutput}`);
-      await runTurn(adapter.resumeWithFeedback(ctx, feedback), clock);
+      await runTurn(ctx, () => adapter.resumeWithFeedback(ctx, feedback), clock);
       iterations += 1;
     }
   };
@@ -1532,8 +1536,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
         sandbox = startHostSandbox({
           cwd: clonePath,
           env: sandboxEnv,
-          secretEnvNames,
-          secretEnv: adapterSecretValues,
+          secretEnvNames: repoSecretNames,
           groupsFile: runHostGroupsPath(id, home),
         });
       } else {
@@ -1541,8 +1544,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
           image: image!,
           mountPath: clonePath,
           env: sandboxEnv,
-          secretEnvNames,
-          secretEnv: adapterSecretValues,
+          secretEnvNames: repoSecretNames,
           mounts: [...preStart.mounts, ...sessionMounts],
           volumeMounts:
             packageManager !== undefined
@@ -1616,6 +1618,7 @@ export async function run(options: RunOptions, sharedInputs?: ResolvedInputs): P
             instructions,
             model,
             ...(noProjectSettings ? { noProjectSettings: true as const } : {}),
+            adapterSecrets: adapterSecretValues,
           },
           clock,
         ), clock);

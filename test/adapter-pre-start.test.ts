@@ -77,20 +77,19 @@ describe("buildDockerRunArgs never puts a secret's VALUE on the argv (Adapter sp
 });
 
 describe("the pre-start declaration end to end, against a real Sandbox (Adapter split)", () => {
-  test("secret env (by name), a ro mount, and a rw mount are all wired before the Adapter ever runs", async () => {
+  test("a declared secret reaches the Adapter but not the Sandbox env; a ro and a rw mount are wired before the Adapter runs", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     const roHostDir = mkdtempSync(path.join(tmpdir(), "crisol-ro-"));
     const rwHostDir = mkdtempSync(path.join(tmpdir(), "crisol-rw-"));
     writeFileSync(path.join(roHostDir, "config.txt"), "readonly-config\n");
-    // An Adapter-declared secret's value is resolved from `SecretStore`, never from the
-    // host's own env — a fake store stands in for the Keychain.
     const fakeSecretStore: SecretStore = {
       get: (name) => (name === "CRISOL_TEST_TOKEN" ? "s3cr3t" : undefined),
       set: () => {
         throw new Error("not expected to be called in this test");
       },
     };
+    let handed: string | undefined;
     try {
       const declaringAdapter: Adapter = {
         declarePreStart() {
@@ -103,11 +102,12 @@ describe("the pre-start declaration end to end, against a real Sandbox (Adapter 
           };
         },
         async launch(ctx) {
+          handed = ctx.adapterSecrets["CRISOL_TEST_TOKEN"];
           const probe = await ctx.sandbox.exec([
             "bash",
             "-c",
             [
-              'echo "token=$CRISOL_TEST_TOKEN" > probe.txt',
+              'echo "token=${CRISOL_TEST_TOKEN-}" > probe.txt',
               '(echo bad > /mnt/ro/write-attempt.txt && echo "ro-write=succeeded" >> probe.txt) ' +
                 '|| echo "ro-write=blocked" >> probe.txt',
               'echo hello > /mnt/rw/ok.txt && echo "rw-write=succeeded" >> probe.txt ' +
@@ -139,7 +139,8 @@ describe("the pre-start declaration end to end, against a real Sandbox (Adapter 
         { stdout: "pipe" },
       ).stdout.toString("utf8");
 
-      expect(probeText).toContain("token=s3cr3t");
+      expect(handed).toBe("s3cr3t");
+      expect(probeText).toContain("token=\n");
       expect(probeText).toContain("ro-write=blocked");
       expect(probeText).toContain("rw-write=succeeded");
       // The rw mount is a REAL bind mount — the write is visible on the host.

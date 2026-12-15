@@ -1,5 +1,6 @@
 import { ProviderFailureError, type Adapter, type AdapterContext, type PreStartDeclaration } from "../adapter";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { execWithToken } from "../agent-entry";
 import path from "node:path";
 import { assertInstallableBase, contentHash, ensureImageFromDockerfile, installPackagesStep, type ExecResult } from "../docker";
 import { CLAUDE_TOKEN_SECRET_NAME } from "../secret-store";
@@ -173,7 +174,7 @@ export interface BuildLaunchArgsOptions {
 }
 
 /**
- * The prompt is not here: it goes over stdin instead (`ctx.sandbox.exec`'s `stdin` argument).
+ * The prompt is not here: it goes over stdin.
  * `instructions` ride on launch only: a resumed session already carries them in its history.
  */
 export function buildLaunchArgs(options: BuildLaunchArgsOptions): string[] {
@@ -273,6 +274,12 @@ function turnFailure(binary: string, result: ExecResult): Error {
     }
   }
   return new Error(`${binary} exited ${result.exitCode}: ${(result.stderr || result.stdout).trim()}`);
+}
+
+function agentToken(ctx: AdapterContext): string {
+  const token = ctx.adapterSecrets[CLAUDE_TOKEN_SECRET_NAME];
+  if (token === undefined) throw new Error(`The Run handed the Claude Code Adapter no ${CLAUDE_TOKEN_SECRET_NAME}.`);
+  return token;
 }
 
 export interface ClaudeCodeAdapterOptions {
@@ -378,7 +385,7 @@ export class ClaudeCodeAdapter implements Adapter {
       model: ctx.model,
       noProjectSettings: ctx.noProjectSettings,
     });
-    const result = await ctx.sandbox.exec(args, ctx.prompt);
+    const result = await execWithToken(ctx.sandbox, agentToken(ctx), args, ctx.prompt);
     if (result.exitCode !== 0) {
       throw turnFailure(this.binary, result);
     }
@@ -429,7 +436,7 @@ export class ClaudeCodeAdapter implements Adapter {
       model: ctx.model,
       noProjectSettings: ctx.noProjectSettings,
     });
-    const result = await ctx.sandbox.exec(args, message);
+    const result = await execWithToken(ctx.sandbox, agentToken(ctx), args, message);
     if (result.exitCode !== 0) {
       throw turnFailure(this.binary, result);
     }

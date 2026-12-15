@@ -92,3 +92,11 @@ The "Not addressed" note on Gate drift no longer holds. Since ADR 0040, `detachR
 the `baseSha` the parent resolved (`DETACHED_ENV`, `src/detach.ts`), and the child reads
 `.crisol/config.toml` as that commit holds it. A change to the file between detach and pre-flight
 is not read, so the Preamble's Gates and the Gates the Run checks cannot differ.
+
+## Amendment 2026-12-15: stdin is the token line, then the prompt
+
+For the agent exec, stdin now carries one line before the prompt: the agent token. An inline
+`bash -c` entry reads that line, moves it to a file descriptor for `claude`, and leaves the rest of
+stdin as the prompt (ADR 0045). The prompt still travels over stdin and is still saved to
+`runs/<id>/prompt`, but the token line is added in the exec call and never enters the saved
+prompt. The Dependency install and the Gates get no token line.

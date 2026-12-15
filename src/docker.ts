@@ -28,6 +28,12 @@ export interface Sandbox {
   readonly mounts: readonly string[];
   /** `stdin`, not argv, carries text of any size: Linux caps one argv string at 128 KiB. */
   exec(cmd: string[], stdin?: string): Promise<ExecResult>;
+  /**
+   * Kills what earlier execs left running, before an agent turn: a background process from the
+   * checkout's install or Gates could otherwise read the agent's memory or descriptors. Throws when
+   * it cannot, since the turn would then run beside them.
+   */
+  reap(): Promise<void>;
   /** Reports whether teardown actually succeeded — callers must never log "stopped" when `ok` is false. */
   stop(): Promise<StopResult>;
 }
@@ -190,8 +196,6 @@ export interface StartSandboxOptions {
    * secret never lands on the argv.
    */
   secretEnvNames?: readonly string[];
-  /** Merged into the spawned docker CLI's env only, never into `process.env` or the argv. */
-  secretEnv?: Record<string, string>;
   mounts?: readonly MountSpec[];
   volumeMounts?: readonly VolumeMountSpec[];
   /** Becomes the container's `--name crisol-<id>` and `--label crisol.run=<id>`. */
@@ -347,16 +351,36 @@ export async function execAsRoot(containerId: string, cmd: string[]): Promise<Ex
   return dockerExec(containerId, cmd, { user: "root" });
 }
 
+/**
+ * Spares PID 1 (`--init`), this shell, and the oldest other process: the `tail` keeping the
+ * container alive. Leftovers reparent to PID 1 beside `tail`, so only the start time (field 22 of
+ * `/proc/<pid>/stat`) tells them apart. No command substitution: it would fork what must be spared.
+ */
+const REAP_SCRIPT = [
+  "oldest= oldest_start= pids=",
+  "for d in /proc/[0-9]*; do",
+  "  p=${d#/proc/}",
+  '  if [ "$p" = 1 ] || [ "$p" = $$ ]; then continue; fi',
+  '  read -r stat 2>/dev/null < "$d/stat" || continue',
+  "  set -- ${stat##*) }",
+  "  shift 19",
+  '  if [ -z "$oldest" ] || [ "$1" -lt "$oldest_start" ]; then oldest=$p oldest_start=$1; fi',
+  '  pids="$pids $p"',
+  "done",
+  'for p in $pids; do [ "$p" = "$oldest" ] || kill -9 "$p" 2>/dev/null; done',
+  "exit 0",
+].join("\n");
+
 /** Kept alive with `tail -f /dev/null` (busybox has no `sleep infinity`) so the Adapter can `exec` into it repeatedly. */
 export async function startSandbox(options: StartSandboxOptions): Promise<Sandbox> {
-  const { mountPath, mounts: extraMounts = [], secretEnv = {}, network, servicesNetwork } = options;
+  const { mountPath, mounts: extraMounts = [], network, servicesNetwork } = options;
   const mounts = [
     formatMount(mountPath, mountPath, "rw"),
     ...extraMounts.map((m) => formatMount(m.hostPath, m.containerPath, m.mode)),
   ];
 
   const proc = Bun.spawn(buildDockerRunArgs(options), {
-    env: { ...process.env, ...secretEnv },
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
     ...DETACHED,
@@ -383,6 +407,12 @@ export async function startSandbox(options: StartSandboxOptions): Promise<Sandbo
     mounts,
     exec(cmd: string[], stdin?: string): Promise<ExecResult> {
       return dockerExec(containerId, cmd, { stdin });
+    },
+    async reap(): Promise<void> {
+      const result = await execAsRoot(containerId, ["sh", "-c", REAP_SCRIPT]);
+      if (result.exitCode !== 0) {
+        throw new Error(`Could not end what the install and the Gates left running in the Sandbox: ${(result.stderr || result.stdout).trim()}`);
+      }
     },
     stop(): Promise<StopResult> {
       return removeContainers([containerId]);

@@ -1,8 +1,8 @@
 import type { MountSpec, Sandbox } from "./docker";
 
-/** Consumed at `docker run`: a running container cannot gain env or bind mounts. */
+/** Consumed before the Sandbox starts: a running container cannot gain bind mounts. */
 export interface PreStartDeclaration {
-  /** Names only: a bare `-e NAME` takes the value from docker's own env, so it never lands on the argv. */
+  /** Their values reach only the Adapter, as `AdapterContext.adapterSecrets`, never the Sandbox's env. */
   envNames: readonly string[];
   mounts: readonly MountSpec[];
   /** A closure because the build is async and `declarePreStart` is not. Absent, the Run uses the Project layer directly. */
@@ -34,6 +34,8 @@ export interface AdapterContext {
   instructions?: string;
   model?: string;
   noProjectSettings?: true;
+  /** The values of `PreStartDeclaration.envNames`, for the agent exec alone: the install and the Gates never get them. */
+  adapterSecrets: Readonly<Record<string, string>>;
 }
 
 export interface Adapter {

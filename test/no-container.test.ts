@@ -195,7 +195,6 @@ describe("the host Sandbox", () => {
         cwd: dir,
         env: { PLAIN: "plain" },
         secretEnvNames: ["CRISOL_TEST_DECLARED_SECRET"],
-        secretEnv: {},
       });
 
       const env = await sandbox.exec(["bash", "-c", "pwd -P; echo ${PLAIN-unset} ${CRISOL_TEST_AMBIENT_TOKEN-unset} ${CRISOL_TEST_DECLARED_SECRET-unset}; cat"], "from stdin");

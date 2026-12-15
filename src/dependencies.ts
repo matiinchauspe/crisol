@@ -70,7 +70,11 @@ function shellQuote(arg: string): string {
  * the Clone's own bind mount) with the package manager's cache under the shared volume. The
  * volume is long-lived across Runs and may already be owned by a different Run's container user
  * (root or the Agent layer's non-root `agent`); `execAsRoot` fixes that before every install,
- * whatever user this Sandbox itself runs as — verified live against both.
+ * whatever user this Sandbox itself runs as.
+ *
+ * Lifecycle scripts run on purpose, with no `--ignore-scripts`: the install holds no agent token
+ * and what it leaves running is reaped before the agent's turn, so a postinstall has nothing to
+ * take, while the flag would break native builds such as node-gyp's.
  */
 export async function installDependencies(sandbox: Sandbox, manager: PackageManager): Promise<void> {
   if (sandbox.host) {

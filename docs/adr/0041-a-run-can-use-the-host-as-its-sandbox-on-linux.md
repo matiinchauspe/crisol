@@ -100,3 +100,10 @@ can write. Nothing in this mode stops it. Fetch-back still moves only the branch
 Crisol itself does, not a limit on the agent. The Clone's `origin` having no URL does not make the
 Clone self-contained either: its reflog records `clone: from file://<host path>`, so the README no longer
 says nothing in it points back.
+
+### Amended 2026-12-15: a CI VM does hold something the agent could take
+
+"A disposable CI VM that holds nothing the agent could take" is not true while the agent runs:
+`claude`'s heap holds the agent token. ADR 0045 keeps the token out of every environment, fd and
+file that the PR's code can reach. But a runner's passwordless `sudo` can still read that memory,
+and Crisol records this as a residual risk instead of fixing it.

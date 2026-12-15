@@ -55,13 +55,14 @@ function declareSecret(name: string): Adapter {
   };
 }
 
-describe("least privilege: only the Adapter-declared and repo-declared names ever reach the Sandbox", () => {
-  test("a repo-declared secret (host env) and an Adapter-declared secret (SecretStore) both land correctly; an undeclared host env var never does", async () => {
+describe("least privilege: only the repo-declared names ever reach the Sandbox env", () => {
+  test("a repo-declared secret (host env) reaches the Sandbox; an Adapter-declared secret (SecretStore) reaches only the Adapter; an undeclared host env var never does", async () => {
     const home = createTempHome();
     const repo = createFixtureRepo();
     commitFiles(repo.path, { ".crisol/config.toml": 'env = ["REPO_SECRET"]\n' }, "chore: declare a secret");
     process.env.REPO_SECRET = "repo-secret-value";
     process.env.CRISOL_TEST_UNRELATED = "should-never-leak";
+    let handed: string | undefined;
     try {
       const probeScript = [
         'printenv REPO_SECRET > probe.txt || echo "REPO_SECRET=ABSENT" >> probe.txt',
@@ -76,6 +77,7 @@ describe("least privilege: only the Adapter-declared and repo-declared names eve
           return { envNames: ["ADAPTER_SECRET"], mounts: [] };
         },
         async launch(ctx) {
+          handed = ctx.adapterSecrets["ADAPTER_SECRET"];
           const result = await ctx.sandbox.exec(["bash", "-c", probeScript.join("\n")]);
           if (result.exitCode !== 0) throw new Error(`probe failed: ${result.stderr}`);
         },
@@ -99,7 +101,9 @@ describe("least privilege: only the Adapter-declared and repo-declared names eve
       ).stdout.toString("utf8");
 
       expect(probeText).toContain("repo-secret-value");
-      expect(probeText).toContain("adapter-secret-value");
+      expect(handed).toBe("adapter-secret-value");
+      expect(probeText).toContain("ADAPTER_SECRET=ABSENT");
+      expect(probeText).not.toContain("adapter-secret-value");
       expect(probeText).toContain("UNRELATED=ABSENT");
       expect(probeText).not.toContain("should-never-leak");
     } finally {
