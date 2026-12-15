@@ -160,7 +160,7 @@ crisol --version
 | `--timeout <minutes>` | `60` | Overrides the wall-clock ceiling for this Run, in minutes. Must be a positive number; a fraction such as `0.5` is thirty seconds. |
 | `--network <allowlist\|learn\|open>` | `allowlist` | `learn` lets the Run reach any host and records which; `open` drops the wall. See [Network](#network). |
 | `--no-container` | off; on `--continue`, the Run's own | Runs the agent and the Gates as processes of this host, with no container and no wall; required on Linux. Refused on a `--continue` of a Run that began in a container. Not with `--network allowlist` or `learn`. See [No container](#no-container). |
-| `--no-project-settings` | off; on `--continue`, on if the Run had it or you pass it, and never dropped | Starts the agent without the checkout's own agent config: for `claude-code`, `--setting-sources user --strict-mcp-config` on every turn, so the checkout's `.claude/settings*.json` (hooks, `env`, `apiKeyHelper`) and `.mcp.json` never load, while the user-level settings Crisol writes (attribution off, Tenaza's hooks) still do. It closes only that: install lifecycle scripts, the Gates and the agent's own tool subprocesses are code the checkout supplies, and they still run with the agent's token in their environment. An Adapter that cannot honour it refuses the Run before any Clone exists. The Run result records `noProjectSettings: true`. |
+| `--no-project-settings` | off; on `--continue`, on if the Run had it or you pass it, and never dropped | Starts the agent without the checkout's own agent config: for `claude-code`, `--setting-sources user --strict-mcp-config` on every turn, so the checkout's `.claude/settings*.json` (hooks, `env`, `apiKeyHelper`) and `.mcp.json` never load, while the user-level settings Crisol writes (attribution off, Tenaza's hooks) still do. Install lifecycle scripts, the Gates and the agent's own tool subprocesses are still code the checkout supplies, but with or without the flag none of them gets the agent's token: only `claude` holds it, on a file descriptor (ADR 0045). What remains is a process that can read `claude`'s memory: `sudo` on a CI runner, or any child where `ptrace_scope` is 0, as on Docker Desktop. That is accepted only while Runs take no PRs from outside contributors. An Adapter that cannot honour it refuses the Run before any Clone exists. The Run result records `noProjectSettings: true`. |
 | `--adapter <fake\|claude-code>` | `claude-code`; on `--continue`, the Run's own recorded Adapter | Which Adapter runs the Task. `claude-code` runs Claude Code (`crisol auth` first — see [Credentials](#credentials)); `fake` is the suite's own scripted stand-in, which does no work. See [Continue a Run](#continue-a-run) for how a Continuation matches it. |
 | `--model <id>` | the agent CLI's own default | The model the agent works with, passed to the Adapter on every turn (for `claude-code`, as `claude --model <id>`) and kept as `model` in the Run result. On `--continue`, the Run's recorded model unless this names another. |
 | `--json` | off | Print the Run result as JSON instead of the block a person reads — one JSON line per Run when there are several Tasks. |
@@ -468,7 +468,7 @@ refused before anything starts.
 The agent runs as your user, with your real `HOME`, so it reads every file you can, your repo's own
 `.git/config` among them, and the environment of your other processes. Crisol only keeps its own
 environment trimmed: `PATH`, `HOME`, the locale, `CI` and the variables that point a toolchain at
-its home (ADR 0041 lists them), plus the secrets the Run declares. The Clone's `origin` has no URL,
+its home (ADR 0041 lists them), plus the secrets the repo declares. The Clone's `origin` has no URL,
 so its config does not name your repo, though its `origin/*` refs stay for a Gate that names
 them and its reflog still records `clone: from <your repo>`; Fetch-back reads the Clone by path.
 The Clone is the only write path to your repo only for an agent that stays in it: this agent runs
@@ -509,7 +509,9 @@ env = ["NPM_TOKEN"]
 
 `NPM_TOKEN` is then read from your own shell's environment at launch — export it before running
 `crisol run`. A name declared but missing from your environment fails the Run before anything
-happens, naming it. Nothing from `$HOME` is ever mounted (no `~/.gitconfig`, `~/.ssh`,
+happens, naming it. A repo-declared secret reaches every process in the Sandbox, the Gates
+included; the agent token reaches only `claude`, on a file descriptor, even when the repo also
+declares its name ([ADR 0045](docs/adr/0045-the-agent-token-reaches-only-claude-on-a-file-descriptor.md)). Nothing from `$HOME` is ever mounted (no `~/.gitconfig`, `~/.ssh`,
 `~/.config/gh`, `~/.aws`, `~/.claude`) except Tenaza's config and state (see
 [Tenaza](#tenaza)), and no push is possible from inside a Sandbox — the only
 way a Run's work reaches your repo is Fetch-back.
@@ -871,6 +873,7 @@ Crisol uses a small, strict vocabulary: **Run**, **Task**, **Sandbox**, **Clone*
 - [0042](docs/adr/0042-the-agent-token-resolves-from-the-keychain-then-the-environment.md): an Adapter-declared Secret resolves from the Keychain on macOS, then from the host environment; elsewhere from the environment alone
 - [0043](docs/adr/0043-an-extraction-turn-is-a-continuation-that-runs-no-gate.md): `--continue --extract` sends one turn with no Gate and no iteration, keeping the Run's verdict and returning the agent's reply as `finalMessage` (amended 2026-12-02: the branch never moves on any exit, `result.json` keeps the judged verdict and model while the output reports the turn, and `crisol recover` discards what a killed turn committed; amended 2026-12-03: under `--no-container` the branch staying put holds only against an agent that stays in the Clone)
 - [0044](docs/adr/0044-the-claude-code-adapter-runs-on-the-host-with-a-run-owned-config-dir.md): under `--no-container` the Claude Code Adapter runs the host's `claude`, keeps its sessions in the Run's `sessions/` through `CLAUDE_CONFIG_DIR`, and is refused before a Clone when `claude` is not on `PATH` or Tenaza is on (extends 0041)
+- [0045](docs/adr/0045-the-agent-token-reaches-only-claude-on-a-file-descriptor.md): an Adapter-declared Secret leaves the Sandbox-wide env in both modes and reaches only `claude`, as the first stdin line an inline `bash -c` entry moves onto fd 3 for `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`; what the install and the Gates leave running is reaped before every agent turn, and the install keeps its lifecycle scripts
 
 ## Development
 

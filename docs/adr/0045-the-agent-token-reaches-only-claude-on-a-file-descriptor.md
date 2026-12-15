@@ -22,8 +22,10 @@ ADR records how the token leaves every place such code looks.
   empty line exits 97. The same entry runs under `--no-container`, so there is one mechanism and one
   test.
 - **Leftovers are reaped before each agent turn.** Before every turn Crisol kills what the
-  Dependency install and the Gates left alive: in a container, every process but PID 1; on the host,
-  the recorded process groups. Otherwise a background process from the PR's own tests could read
+  Dependency install and the Gates left alive. In a container, that is every process but PID 1
+  (`--init`) and the oldest other, the `tail` that keeps the container up: leftovers reparent to
+  PID 1 beside it, so only the start time tells them apart. On the host, it is the recorded process
+  groups. Otherwise a background process from the PR's own tests could read
   the agent's memory or descriptors during the next turn. A process that leaves its group on purpose
   (`setsid`) on the host escapes it.
 - **The install keeps lifecycle scripts.** No `--ignore-scripts`. With the token out of the
