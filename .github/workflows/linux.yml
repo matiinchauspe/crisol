@@ -69,7 +69,9 @@ jobs:
           set -euo pipefail
           needs_container=(
             test/adapter-pre-start.test.ts
+            test/agent-entry-container.test.ts
             test/agent-layer-bases.test.ts
+            test/agent-token-container.test.ts
             test/base-ref.test.ts
             test/ceiling.test.ts
             test/cli-args.test.ts
