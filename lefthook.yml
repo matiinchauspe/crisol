@@ -1,0 +1,11 @@
+pre-commit:
+  commands:
+    typecheck:
+      run: bun run typecheck
+
+pre-push:
+  commands:
+    test:
+      # Git exports GIT_DIR and friends to hooks; tests that build their own
+      # repos would inherit them and write into this one.
+      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES bun run test
